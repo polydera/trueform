@@ -44,9 +44,9 @@ auto decimate(tf::half_edges<Index> &he, tf::points<PointsPolicy> &points,
   Index target_faces = Index(he.number_of_faces() * target_proportion);
 
   auto score = [](const auto &he, const auto &points, auto heh,
-                  const auto &handler) -> Real {
-    return tf::remesh::collapse_error_quadric<Real>(
-        handler._quadrics, points, he, heh, handler._config.stabilizer);
+                  const auto &handler, const auto &at) -> Real {
+    return tf::remesh::collapse_error_quadric<Real>(handler._quadrics, points,
+                                                    he, heh, at);
   };
 
   auto checker = tf::make_collapse_checker<Real>(config.min_quality, tf::none, config.check_normals);

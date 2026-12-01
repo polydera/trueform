@@ -28,12 +28,12 @@ namespace tf {
 ///
 /// @tparam Real The scalar type.
 template <typename Real> struct collapse_guard_config : collapse_config<Real> {
-  /// Worst triangle quality allowed after a collapse, in [0,1] (1 =
-  /// equilateral, ->0 = sliver; quality = (2/sqrt3)*(2*area)/max_edge^2).
+  /// Worst triangle quality allowed after a collapse, in [0,1]: twice the
+  /// inradius over the circumradius (tf::remesh::collapse_quality), 1 =
+  /// equilateral. 0.47 bounds the circumradius at 2.14 inradii; 0.3 is looser.
   ///   <0 -> disable the quality check.
-  ///    0 -> never worsen the worst surrounding triangle.
-  ///   >0 -> quality floor (still permits matching an already-worse ring, and
-  ///         always permits an improvement).
+  ///    0 -> never worsen the worst face of the star.
+  ///   >0 -> quality floor, below which a collapse must not worsen the star.
   Real min_quality = Real(-1);
 
   /// Reject any collapse -- and, in the remeshers, any edge flip -- that would

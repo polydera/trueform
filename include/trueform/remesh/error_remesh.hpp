@@ -38,15 +38,15 @@ namespace tf::remesh {
 /// @brief One quadric error-budget collapse pass on a points VIEW, reusing an
 /// already-built feature_handler. Assumes points are pre-centered (caller owns
 /// the bbox shift). inv_eps = 1 / (error_rel * diagonal): a collapse is in
-/// budget when its quadric error * inv_eps <= 1. Returns n_collapsed.
+/// budget when its collapse distance * inv_eps <= 1.
 template <typename Index, typename PointsPolicy, typename Real, typename Label>
 auto error_collapse(tf::half_edges<Index> &he, tf::points<PointsPolicy> &points,
                     const tf::collapse_guard_config<Real> &cfg, Real inv_eps,
                     feature_handler<Index, Label> &features) -> Index {
   auto score = [inv_eps](const auto &he, const auto &points, auto heh,
-                         const auto &handler) -> Real {
-    Real e = tf::remesh::collapse_error_quadric<Real>(
-        handler._quadrics, points, he, heh, handler._config.stabilizer);
+                         const auto &handler, const auto &at) -> Real {
+    Real e = tf::remesh::collapse_distance_quadric<Real>(
+        handler._quadrics, points, he, heh, handler._config.stabilizer, at);
     return e * inv_eps;
   };
   auto checker = tf::make_collapse_checker<Real>(cfg.min_quality, tf::none,
@@ -69,11 +69,9 @@ auto error_collapse(tf::half_edges<Index> &he, tf::points<PointsPolicy> &points,
 /// Returns @ref remesh_result: the feature_handler (its face_labels are
 /// the post-remesh per-face region labels for the preserve_regions case) and,
 /// when ReturnMap is requested, the original->final vertex index map composed
-/// across every pass.
-///
-/// @tparam Regions tf::none_t or tf::preserve_regions_t<...>.
-/// @tparam Protection tf::none_t or tf::protect_vertices_t<...>.
-/// @tparam ReturnMap tf::none_t or tf::return_index_map_t.
+/// across every pass. Regions is tf::none_t or tf::preserve_regions_t,
+/// Protection tf::none_t or tf::protect_vertices_t, ReturnMap tf::none_t or
+/// tf::return_index_map_t.
 template <typename Index, typename Real, std::size_t Dims, typename Regions,
           typename Protection, typename ReturnMap>
 auto error_remesh(tf::half_edges<Index> &he,

@@ -30,10 +30,10 @@ namespace tf {
 ///   - tf::none_t — check disabled (zero-cost via if constexpr)
 ///   - a callable (half_edges, points, edge_handle) → Real
 ///
-/// min_quality is the worst triangle quality (in [0,1], 1 = equilateral)
-/// allowed after a collapse: a collapse is permitted iff the worst new quality
-/// is >= min(min_quality, worst old quality). 0 = never worsen, >0 = quality
-/// floor, <0 disables.
+/// min_quality is the worst collapse quality allowed after a collapse, twice
+/// the inradius over the circumradius (tf::remesh::collapse_quality): a
+/// collapse is permitted iff its worst new face reaches min(min_quality, worst
+/// old face of the star). 0 = never worsen, >0 = quality floor, <0 disables.
 ///
 /// Use make_collapse_checker to construct from scalars, callables, or none.
 ///

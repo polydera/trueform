@@ -21,13 +21,14 @@ namespace tf {
 ///
 /// Controls the machinery (feature mask, boundary preservation, parallelism)
 /// that is independent of the scoring/acceptance policy.
-///
-/// @tparam Real The scalar type.
 template <typename Real> struct collapse_config {
   bool preserve_boundary = true;
   bool parallel = true;
   tf::rad<Real> feature_angle{Real(-1)};
   Real feature_weight = Real(100);
+  /// Weight of the point term every vertex quadric carries
+  /// (@ref tf::remesh::add_point_term): a collapse also pays it times the
+  /// squared distance its vertices move.
   double stabilizer = 1e-6;
 };
 

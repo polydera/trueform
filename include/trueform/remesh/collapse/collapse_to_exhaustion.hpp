@@ -21,6 +21,7 @@
 #include "../../core/coordinate_type.hpp"
 #include "../../core/points.hpp"
 #include "../../topology/half_edges.hpp"
+#include "./collapse_queue_state.hpp"
 
 namespace tf::remesh {
 
@@ -31,16 +32,7 @@ namespace tf::remesh {
 /// by `policy.error_threshold()`. Edges with error above the threshold
 /// are never queued. The loop stops when the bucket queue is empty.
 ///
-/// @tparam N_BUCKETS Bucket count for the internal bucket queue.
-/// @tparam Index The index type.
 /// @tparam Policy The collapse policy type (must provide `error_threshold()`).
-/// @tparam PointsPolicy The points policy type.
-/// @tparam EdgeRange A range of edge IDs (Index values).
-/// @tparam FrozenRange Per-vertex protection mask range.
-/// @param he The half-edge structure (modified in place).
-/// @param points The vertex positions (modified in place).
-/// @param policy The collapse policy.
-/// @param edge_ids The range of edge IDs to consider.
 /// @param frozen Per-vertex protection mask. Empty means no protection.
 /// @return The number of edges collapsed.
 template <std::size_t N_BUCKETS = 2048, typename Index, typename Policy,
@@ -64,6 +56,11 @@ auto collapse_to_exhaustion(tf::half_edges<Index> &he,
   scores.allocate(n_total_edges);
   tf::parallel_fill(scores, max_score);
 
+  namespace qs = tf::remesh::collapse_queue_state;
+  tf::buffer<char> queue_state;
+  queue_state.allocate(n_total_edges);
+  tf::parallel_fill(queue_state, char(0));
+
   bool preserve_boundary = policy.preserve_boundary();
 
   tf::parallel_for_each(edge_ids, [&](Index eid) {
@@ -83,10 +80,8 @@ auto collapse_to_exhaustion(tf::half_edges<Index> &he,
       scores[eid] = err;
   });
 
-  // Largest score among candidate edges, plus whether any candidate exists.
-  // Gating the early-out on "no candidates" (not "global_max <= 0") is what
-  // lets a perfectly FLAT region decimate: there every collapse error is
-  // exactly 0, so global_max stays 0 even though all edges are collapsible.
+  // The early-out is on no candidate, never on a zero largest score: a flat
+  // region can score every collapse zero.
   Real global_max = 0;
   bool any_candidate = false;
   for (auto eid : edge_ids)
@@ -157,24 +152,46 @@ auto collapse_to_exhaustion(tf::half_edges<Index> &he,
         (preserve_boundary || !he.is_boundary(tf::unsafe, eh)))
       continue;
 
-    if (!he.is_collapse_ok(eh, ring))
+    if (!he.is_collapse_ok(eh, ring)) {
+      queue_state[eid] = qs::parked;
       continue;
+    }
 
     auto pt = policy.collapsed_point(he, points, heh0);
-    if (!policy.is_collapse_allowed(he, points, heh0, pt))
+    if (queue_state[eid] & qs::endpoint)
+      policy.retry_point(he, points, heh0, pt);
+    if (!policy.is_collapse_allowed(he, points, heh0, pt)) {
+      auto endpoint = pt;
+      if (!(queue_state[eid] & qs::endpoint) &&
+          policy.retry_point(he, points, heh0, endpoint)) {
+        auto key = policy.collapse_error(he, points, heh0, endpoint);
+        if (key <= queue_limit) {
+          scores[eid] = key;
+          queue_state[eid] |= qs::endpoint;
+          Index b = to_bucket(key);
+          buckets[b].push_back(eid);
+          if (b < min_bucket)
+            min_bucket = b;
+        } else
+          queue_state[eid] = qs::parked;
+      } else
+        queue_state[eid] = qs::parked;
       continue;
+    }
 
     he.collapse(heh0);
     policy.commit_collapse(v0, v1, pt, points);
     ++n_collapsed;
 
-    // Rescore ring neighbors of surviving vertex
+    // Rescore the ring edges of the surviving vertex; return the parked link
+    // edges opposite it.
     auto vhe = he.vertex_half_edge_handles()[v0];
     if (!vhe.is_valid())
       continue;
     auto cur = vhe;
     do {
       auto neid = he.edge_handle(tf::unsafe, cur).id();
+      queue_state[neid] = 0;
       auto neh = tf::edge_handle<Index>{neid};
       auto nheh = policy.half_edge_to_collapse(he, neh);
       if (!he.half_edge(nheh).is_removed()) {
@@ -200,6 +217,22 @@ auto collapse_to_exhaustion(tf::half_edges<Index> &he,
         }
       } else {
         scores[neid] = max_score;
+      }
+      if (he.is_simple(tf::unsafe, cur)) {
+        auto leid = he.edge_handle(tf::unsafe, he.next(tf::unsafe, cur)).id();
+        if (queue_state[leid] & qs::parked) {
+          queue_state[leid] = 0;
+          auto lheh =
+              policy.half_edge_to_collapse(he, tf::edge_handle<Index>{leid});
+          auto key = policy.collapse_error(he, points, lheh);
+          if (key <= queue_limit) {
+            scores[leid] = key;
+            Index b = to_bucket(key);
+            buckets[b].push_back(leid);
+            if (b < min_bucket)
+              min_bucket = b;
+          }
+        }
       }
       cur = he.rotated(cur);
       if (!cur.is_valid())

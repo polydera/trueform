@@ -21,8 +21,8 @@
 #include "../../core/point.hpp"
 #include "../../core/points.hpp"
 #include "../../core/transformed.hpp"
-#include "../../core/triangle_quality.hpp"
 #include "../../topology/half_edges.hpp"
+#include "./collapse_quality.hpp"
 
 namespace tf::remesh {
 
@@ -33,17 +33,10 @@ namespace tf::remesh {
 /// checks to every surviving face. Template bools select checks
 /// at compile time — disabled checks have zero cost.
 ///
-/// NormalFlip uses a two-phase accumulated approach: flipped faces
-/// are collected, then only rejected if their new normal opposes the
-/// average new-surface normal. This is more permissive than a strict
-/// per-face flip test.
-///
-/// @tparam NormalFlip  Reject if a flipped face opposes the average normal.
-/// @tparam MinQuality  Reject if worst triangle quality drops below
-///                     min(min_quality, worst old quality). See
-///                     is_collapse_allowed_dihedral for the [0,1] semantics.
-/// @tparam EdgeLength  Reject if longest ring edge increases (or exceeds
-///                     max_edge_length_sq when > 0).
+/// NormalFlip collects the flipped faces and rejects only those whose new
+/// normal opposes the average new-surface normal. The quality floor reads as
+/// in is_collapse_allowed_dihedral; EdgeLength rejects a longest ring edge
+/// that grows or exceeds max_edge_length_sq when > 0.
 template <bool NormalFlip = true, typename Index, typename PointsPolicy,
           typename Real, typename MinQualityT = tf::none_t,
           typename EdgeLengthT = tf::none_t>
@@ -60,7 +53,6 @@ auto is_collapse_allowed(const tf::half_edges<Index> &he,
 
   auto frame = tf::frame_of(points);
 
-  Real min_old_q = std::numeric_limits<Real>::max();
   Real min_new_q = std::numeric_limits<Real>::max();
   bool q_active = false;
   Real floor_q = Real(0);
@@ -71,13 +63,11 @@ auto is_collapse_allowed(const tf::half_edges<Index> &he,
   }
   Real max_old_e2 = 0, max_new_e2 = 0;
 
-  // Accumulated normal flip state
   double sum_nx = 0, sum_ny = 0, sum_nz = 0;
   static constexpr int max_flips = 32;
   Real flip_buf[max_flips * 3];
   int n_flipped = 0;
 
-  // v0's ring
   {
     auto cur = he.rotated(heh);
     if (!cur.is_valid())
@@ -118,23 +108,11 @@ auto is_collapse_allowed(const tf::half_edges<Index> &he,
                 auto ec = points[b] - points[a];
                 Real ec2 = tf::dot(ec, ec);
 
-                Real old_a2 = old_n.length2();
-                Real old_me2 =
-                    std::max({tf::dot(ea, ea), tf::dot(eb, eb), ec2});
-                if (old_me2 > 0)
-                  min_old_q = std::min(
-                      min_old_q,
-                      tf::triangle_quality(
-                          std::sqrt(std::max(old_a2, Real(0))), old_me2));
-
-                Real new_a2 = new_n.length2();
-                Real new_me2 =
-                    std::max({tf::dot(fa, fa), tf::dot(fb, fb), ec2});
-                if (new_me2 > 0)
-                  min_new_q = std::min(
-                      min_new_q,
-                      tf::triangle_quality(
-                          std::sqrt(std::max(new_a2, Real(0))), new_me2));
+                min_new_q = std::min(
+                    min_new_q,
+                    Real(tf::remesh::collapse_quality(
+                        double(new_n.length2()), double(tf::dot(fa, fa)),
+                        double(tf::dot(fb, fb)), double(ec2))));
               }
             }
           }
@@ -156,7 +134,6 @@ auto is_collapse_allowed(const tf::half_edges<Index> &he,
     }
   }
 
-  // v1's ring
   {
     auto opp = he.opposite(tf::unsafe, heh);
     auto cur = he.rotated(opp);
@@ -198,23 +175,11 @@ auto is_collapse_allowed(const tf::half_edges<Index> &he,
                 auto ec = points[b] - points[a];
                 Real ec2 = tf::dot(ec, ec);
 
-                Real old_a2 = old_n.length2();
-                Real old_me2 =
-                    std::max({tf::dot(ea, ea), tf::dot(eb, eb), ec2});
-                if (old_me2 > 0)
-                  min_old_q = std::min(
-                      min_old_q,
-                      tf::triangle_quality(
-                          std::sqrt(std::max(old_a2, Real(0))), old_me2));
-
-                Real new_a2 = new_n.length2();
-                Real new_me2 =
-                    std::max({tf::dot(fa, fa), tf::dot(fb, fb), ec2});
-                if (new_me2 > 0)
-                  min_new_q = std::min(
-                      min_new_q,
-                      tf::triangle_quality(
-                          std::sqrt(std::max(new_a2, Real(0))), new_me2));
+                min_new_q = std::min(
+                    min_new_q,
+                    Real(tf::remesh::collapse_quality(
+                        double(new_n.length2()), double(tf::dot(fa, fa)),
+                        double(tf::dot(fb, fb)), double(ec2))));
               }
             }
           }
@@ -254,7 +219,8 @@ auto is_collapse_allowed(const tf::half_edges<Index> &he,
   }
 
   if constexpr (Quality) {
-    if (q_active && min_new_q < std::min(floor_q, min_old_q))
+    if (q_active && !tf::remesh::collapse_quality_admits(
+                        he, points, heh, double(min_new_q), double(floor_q)))
       return false;
   }
 
@@ -273,32 +239,15 @@ auto is_collapse_allowed(const tf::half_edges<Index> &he,
 ///
 /// Builds the vertex link (ordered ring around the collapse point),
 /// then checks adjacent new-face pairs for area degeneracy and
-/// sharp dihedral creases. Optionally enforces aspect ratio and
+/// sharp dihedral creases. Optionally enforces the quality floor and
 /// max edge length.
 ///
-/// @param check_normals When true, additionally reject the collapse if ANY
-///                      surviving face's normal inverts (its post-collapse
-///                      normal opposes its pre-collapse normal, dot <= 0).
-///                      Unlike the
-///                      dihedral test (adjacent NEW faces vs each other), this
-///                      compares each face's OLD vs NEW normal, so it catches a
-///                      COHERENT inversion of a whole 1-ring fan that the
-///                      dihedral test misses. An old face too degenerate for
-///                      its own normal to be meaningful defers to the
-///                      aggregate of the ring's old normals; a new face whose
-///                      orientation sign is below the determinable floor is
-///                      rejected. Runtime flag, default false.
-/// @tparam MinQualityT  Pass a Real value to enable the triangle-quality
-///                      check. The value is min_quality in [0,1] (1 =
-///                      equilateral, ->0 = sliver): a collapse is allowed iff
-///                      the worst NEW quality >= min(min_quality, worst OLD
-///                      quality). So 0 = never worsen, >0 = quality floor (that
-///                      still permits matching an already-worse ring, and always
-///                      permits an improvement), <0 disables. Default tf::none
-///                      disables the check.
-/// @tparam EdgeLengthT  Pass a Real value to enable the edge length
-///                      check (used as floor for max old edge²).
-///                      Default tf::none disables the check.
+/// check_normals also rejects a collapse that inverts any surviving face
+/// against its own old normal, the coherent fan inversion the adjacent-face
+/// test cannot see; a degenerate old face defers to the ring's aggregate.
+/// min_quality in [0,1], in tf::remesh::collapse_quality: the worst new face
+/// must reach min(min_quality, worst old face over the whole star); 0 never
+/// worsens, < 0 disables. max_edge_length_sq floors the longest old edge.
 template <typename Index, typename PointsPolicy, typename Real,
           typename MinQualityT = tf::none_t, typename EdgeLengthT = tf::none_t>
 auto is_collapse_allowed_dihedral(
@@ -327,10 +276,7 @@ auto is_collapse_allowed_dihedral(
   Real max_new_e2 = 0;
 
   // A ring walk that hits an invalid handle (boundary or non-manifold fan)
-  // cannot be inspected -- reject conservatively. The permissive "can't
-  // check, allow" alternative lets collapses at exactly the irregular spots
-  // (e.g. along a non-manifold imprint curve) go through ungated.
-  // v0's ring
+  // cannot be inspected, so the collapse is refused.
   {
     auto cur = he.rotated(heh);
     if (!cur.is_valid())
@@ -356,7 +302,6 @@ auto is_collapse_allowed_dihedral(
 
   int v0_link_end = link_size;
 
-  // v1's ring (skip shared vertices)
   {
     auto skip = he.rotated(he.opposite(tf::unsafe, heh));
     if (!skip.is_valid())
@@ -389,7 +334,6 @@ auto is_collapse_allowed_dihedral(
       return false;
   }
 
-  // Dedup if closed ring
   if (link_size > 1 && link[link_size - 1] == link[0])
     --link_size;
   if (link_size < 3)
@@ -403,9 +347,6 @@ auto is_collapse_allowed_dihedral(
   // (i.e. surface dihedral < 10° — the near-fold zone). cos²(10°) ≈ 0.9698.
   constexpr double cos2_fold_tol = 0.9698463;
 
-  // Allow iff worst NEW quality >= min(floor_q, worst OLD quality):
-  //   min_quality < 0 -> disabled; == 0 -> never worsen; > 0 -> quality floor.
-  double min_old_q = std::numeric_limits<double>::max();
   double min_new_q = std::numeric_limits<double>::max();
   bool q_active = false;
   double floor_q = 0;
@@ -480,49 +421,27 @@ auto is_collapse_allowed_dihedral(
         if (!healthy && !old_ref_built)
           build_old_ref();
         if (tf::dot(healthy ? old_n : old_ref, n2) <= 0)
-          return false; // face normal inverts
+          return false;
       }
     }
 
     if constexpr (Quality) {
       if (!q_active)
         continue;
-      // New face (pt, link[i], link[nxt]) quality (lower = worse).
       {
         auto fc = dvec(points[link[nxt]], points[link[i]]);
-        double new_me2 =
-            std::max({tf::dot(e02, e02), tf::dot(e03, e03), tf::dot(fc, fc)});
-        if (new_me2 > 0)
-          min_new_q = std::min(
-              min_new_q,
-              tf::triangle_quality(tf::sqrt(std::max(l2, 0.0)), new_me2));
-      }
-      // Old face quality — only when both vertices in same ring.
-      bool i_in_v0 = i < v0_link_end;
-      bool nxt_in_v0 = nxt < v0_link_end;
-      if (i_in_v0 == nxt_in_v0) {
-        auto center = i_in_v0 ? v0 : v1;
-        auto oa = dvec(points[link[i]], points[center]);
-        auto ob = dvec(points[link[nxt]], points[center]);
-        auto old_n = tf::cross(oa, ob);
-        double old_a2 = old_n.length2();
-        auto oc = dvec(points[link[nxt]], points[link[i]]);
-        double old_me2 =
-            std::max({tf::dot(oa, oa), tf::dot(ob, ob), tf::dot(oc, oc)});
-        if (old_me2 > 0)
-          min_old_q = std::min(
-              min_old_q,
-              tf::triangle_quality(tf::sqrt(std::max(old_a2, 0.0)), old_me2));
+        min_new_q = std::min(
+            min_new_q, tf::remesh::collapse_quality(l2, tf::dot(e02, e02),
+                                                    tf::dot(e03, e03),
+                                                    tf::dot(fc, fc)));
       }
     }
   }
 
   if constexpr (Quality) {
-    // Allow iff the worst new quality is no lower than min(floor_q, worst old).
-    // Improvement always passes; floor_q = +inf (min_quality == 0) -> never
-    // worsen; otherwise a quality floor that still permits matching an
-    // already-worse ring.
-    if (q_active && min_new_q < std::min(floor_q, min_old_q))
+    // floor_q = +inf (min_quality == 0) never worsens.
+    if (q_active && !tf::remesh::collapse_quality_admits(he, points, heh,
+                                                        min_new_q, floor_q))
       return false;
   }
 
@@ -532,19 +451,9 @@ auto is_collapse_allowed_dihedral(
 /// @ingroup remesh
 /// @brief Strict per-face normal-flip guard for an edge collapse.
 ///
-/// Rejects the collapse if ANY surviving face incident to either endpoint
-/// inverts -- its post-collapse normal opposes its pre-collapse normal
-/// (dot <= 0). This is stricter than the two guards above and catches a case
-/// neither does: a COHERENT inversion of a whole 1-ring fan, where every face
-/// flips consistently. is_collapse_allowed's NormalFlip only rejects flipped
-/// faces that oppose the AVERAGE new normal (a coherent flip agrees with its
-/// own average), and is_collapse_allowed_dihedral only checks ADJACENT new
-/// faces against each other (a coherent flip keeps them mutually consistent).
-/// Use this when surface orientation must be preserved exactly (e.g. without
-/// back-projection, where a collapse can fold a fan onto the wrong side).
-///
-/// Mirrors the 1-ring traversal of is_collapse_allowed; the two faces sharing
-/// the collapsed edge are skipped (they are removed).
+/// Rejects the collapse if any surviving face around either endpoint turns
+/// its normal (old dot new <= 0), so a fan that inverts coherently is caught;
+/// the two faces the collapse removes are skipped.
 template <typename Index, typename PointsPolicy, typename Real>
 auto is_collapse_normal_preserving(const tf::half_edges<Index> &he,
                                    const tf::points<PointsPolicy> &points,
@@ -571,7 +480,7 @@ auto is_collapse_normal_preserving(const tf::half_edges<Index> &he,
           auto fa = points[a] - pt;
           auto fb = points[b] - pt;
           if (tf::dot(tf::cross(ea, eb), tf::cross(fa, fb)) <= Real(0))
-            return false; // this face inverts
+            return false;
         }
       }
       cur = he.rotated(cur);

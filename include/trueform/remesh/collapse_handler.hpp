@@ -58,13 +58,16 @@ struct collapse_handler {
     if (!_use_quadric)
       return;
     if constexpr (std::is_same_v<FeatureHandler, tf::none_t>) {
-      _quadrics = tf::remesh::compute_vertex_quadrics(he, points);
+      _quadrics =
+          tf::remesh::compute_vertex_quadrics(he, points, _config.stabilizer);
     } else {
       if (_features.empty())
-        _quadrics = tf::remesh::compute_vertex_quadrics(he, points);
+        _quadrics =
+            tf::remesh::compute_vertex_quadrics(he, points, _config.stabilizer);
       else
         _quadrics = tf::remesh::compute_vertex_quadrics(
-            he, points, _features, double(_config.feature_weight));
+            he, points, _features, double(_config.feature_weight),
+            _config.stabilizer);
     }
   }
 
@@ -81,11 +84,23 @@ struct collapse_handler {
     }
   }
 
-  template <typename Index, typename Policy>
+  /// The score of the collapse at its placed point, or at @p at when one is
+  /// stated. A score that takes no point does not depend on the placement.
+  template <typename Index, typename Policy, typename At = tf::none_t>
   auto collapse_error(const tf::half_edges<Index> &he,
                       const tf::points<Policy> &points,
-                      tf::half_edge_handle<Index> heh) -> Real {
-    return _score(he, points, heh, *this);
+                      tf::half_edge_handle<Index> heh,
+                      const At &at = tf::none) -> Real {
+    if constexpr (std::is_invocable_v<const ScoreFn &,
+                                      const tf::half_edges<Index> &,
+                                      const tf::points<Policy> &,
+                                      tf::half_edge_handle<Index>,
+                                      const collapse_handler &, const At &>)
+      return _score(he, points, heh, *this, at);
+    else {
+      (void)at;
+      return _score(he, points, heh, *this);
+    }
   }
 
   template <typename Index, typename Policy>
@@ -101,8 +116,33 @@ struct collapse_handler {
           (_features.is_corner(v0) || _features.is_crease(v0)))
         return points[v0];
     }
-    return tf::remesh::collapsed_point_quadric<Real>(_quadrics, points, v0, v1,
-                                                     _config.stabilizer);
+    return tf::remesh::placed_collapse_value<Real>(_quadrics, points, he, heh)
+        .second;
+  }
+
+  /// The placement a collapse refused at @p pt retries at: the endpoint of
+  /// lower collapse error, written to @p pt. False where the placement is
+  /// pinned to the surviving vertex or the endpoint is @p pt itself.
+  template <typename Index, typename Policy>
+  auto retry_point(const tf::half_edges<Index> &he,
+                   const tf::points<Policy> &points,
+                   tf::half_edge_handle<Index> heh,
+                   tf::point<Real, 3> &pt) const -> bool {
+    auto v0 = he.start_vertex_handle(tf::unsafe, heh).id();
+    auto v1 = he.end_vertex_handle(tf::unsafe, heh).id();
+    if (!_use_quadric || he.is_boundary_vertex(v0) || he.is_boundary_vertex(v1))
+      return false;
+    if constexpr (!std::is_same_v<FeatureHandler, tf::none_t>) {
+      if (!_features.empty() &&
+          (_features.is_corner(v0) || _features.is_crease(v0)))
+        return false;
+    }
+    auto endpoint =
+        tf::remesh::collapse_endpoint_quadric<Real>(_quadrics, points, v0, v1);
+    if (endpoint == pt)
+      return false;
+    pt = endpoint;
+    return true;
   }
 
   template <typename Index, typename Policy>

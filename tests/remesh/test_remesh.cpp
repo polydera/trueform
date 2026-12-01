@@ -68,7 +68,7 @@ TEST_CASE("decimated with options", "[remesh][decimate]") {
   auto sphere = tf::make_sphere_mesh(1.0f, 15, 15);
 
   tf::decimate_config<float> config(
-      /*min_quality=*/0.3f,
+      /*min_quality=*/0.47f,
       /*preserve_boundary=*/false,
       /*parallel=*/true,
       /*feature_angle=*/tf::rad<float>(-1),

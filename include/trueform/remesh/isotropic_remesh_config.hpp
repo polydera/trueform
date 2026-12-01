@@ -42,7 +42,7 @@ struct isotropic_remesh_config : collapse_guard_config<Real> {
   bool use_quadric = false;
 
   isotropic_remesh_config(Real target_length, int iterations = 3,
-                int relaxation_iters = 3, Real min_quality = Real(0.3),
+                int relaxation_iters = 3, Real min_quality = Real(0.47),
                 Real lambda = Real(0.5), bool preserve_boundary = true,
                 bool use_quadric = false, bool parallel = true,
                 tf::rad<Real> feature_angle = tf::rad<Real>(Real(-1)),

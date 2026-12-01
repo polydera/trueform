@@ -12,15 +12,19 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <type_traits>
+#include <utility>
 
 #include "../../core/algorithm/block_reduce_sequenced_aggregate.hpp"
 #include "../../core/algorithm/parallel_for_each.hpp"
 #include "../../core/buffer.hpp"
 #include "../../core/cross.hpp"
 #include "../../core/eigen_of_symmetric.hpp"
+#include "../../core/none.hpp"
 #include "../../core/point.hpp"
 #include "../../core/points.hpp"
 #include "../../core/vector.hpp"
@@ -32,7 +36,7 @@
 namespace tf::remesh {
 
 /// @ingroup remesh
-/// @brief Quadric error matrix (Garland & Heckbert).
+/// @brief Quadric error matrix.
 ///
 /// Stores the upper triangle of a 3x3 symmetric matrix A, a linear
 /// term b, and a constant c. The quadric error at point p is
@@ -67,6 +71,22 @@ struct quadric {
 };
 
 /// @ingroup remesh
+/// @brief Fold the point term `weight * |x - p|^2` into a vertex quadric, so
+/// every collapse error also pays the squared distance its vertices move.
+/// The point term orders and places a collapse; an error budget reads the
+/// distance, @ref tf::remesh::collapse_distance_quadric.
+inline auto add_point_term(quadric &q, const double p[3], double weight)
+    -> void {
+  q.A[0] += weight;
+  q.A[3] += weight;
+  q.A[5] += weight;
+  for (int i = 0; i < 3; ++i) {
+    q.b[i] -= weight * p[i];
+    q.c += weight * p[i] * p[i];
+  }
+}
+
+/// @ingroup remesh
 /// @brief Solve for the quadric-optimal point.
 ///
 /// Tries Cramer's rule first (fast path). Falls back to
@@ -90,7 +110,6 @@ auto solve_optimal_quadric(const quadric &q,
                a02 * (a01 * a12 - a11 * a02);
   double frob3 = frob2 * tf::sqrt(frob2);
   if (std::abs(det) > 1e-8 * frob3) {
-    // Well-conditioned: Cramer's rule (stabilizer not needed)
     double inv = 1.0 / det;
     double r0 = -q.b[0], r1 = -q.b[1], r2 = -q.b[2];
     return tf::make_point(
@@ -104,8 +123,6 @@ auto solve_optimal_quadric(const quadric &q,
                      (a01 * a02 - a00 * a12) * r1 +
                      (a00 * a11 - a01 * a01) * r2)));
   }
-  // Ill-conditioned: eigendecomposition with Tikhonov toward center
-  // (A + λI)p = -b + λ*center
   std::array<std::array<double, 3>, 3> mat = {
       {{a00, a01, a02}, {a01, a11, a12}, {a02, a12, a22}}};
   auto [eigenvalues, eigenvectors] = tf::eigen_of_symmetric(mat);
@@ -176,8 +193,8 @@ auto solve_optimal_quadric_direct(const quadric &q)
 /// sums face quadrics into per-vertex quadrics.
 template <typename Index, typename PointsPolicy>
 auto compute_vertex_quadrics(const tf::half_edges<Index> &he,
-                             const tf::points<PointsPolicy> &points)
-    -> tf::buffer<quadric> {
+                             const tf::points<PointsPolicy> &points,
+                             double point_weight) -> tf::buffer<quadric> {
   Index n_faces = Index(he.face_half_edge_handles().size());
   Index n_verts = Index(he.vertex_half_edge_handles().size());
 
@@ -229,7 +246,7 @@ auto compute_vertex_quadrics(const tf::half_edges<Index> &he,
   vertex_quadrics.allocate(n_verts);
   tf::parallel_for_each(
       tf::zip(he.vertex_half_edge_handles(), vertex_quadrics),
-      [&he, &face_quadrics](auto tup) {
+      [&he, &face_quadrics, &points, point_weight](auto tup) {
         auto &&[vhe, vq] = tup;
         vq = {};
         if (!vhe.is_valid())
@@ -243,6 +260,10 @@ auto compute_vertex_quadrics(const tf::half_edges<Index> &he,
           if (!cur.is_valid())
             break;
         } while (cur != vhe);
+        auto v = he.start_vertex_handle(tf::unsafe, vhe).id();
+        double p[3] = {double(points[v][0]), double(points[v][1]),
+                       double(points[v][2])};
+        tf::remesh::add_point_term(vq, p, point_weight);
       });
 
   return vertex_quadrics;
@@ -253,27 +274,24 @@ auto compute_vertex_quadrics(const tf::half_edges<Index> &he,
 ///
 /// Same as the base overload, but also stores face normals and adds
 /// weighted constraint-plane quadrics for feature edges during the
-/// vertex accumulation pass. No extra passes over edges.
+/// vertex accumulation pass.
 ///
 /// For each feature edge incident to a vertex, two perpendicular
 /// constraint planes (one per adjacent face) are added with weight
-/// @p feature_weight * mean_vertex_quadric_trace.
-///
-/// @param mask Feature mask. If empty, equivalent to the base overload.
-/// @param feature_weight Penalty multiplier for feature quadrics.
+/// @p feature_weight * mean_vertex_quadric_trace. An empty mask is the base
+/// overload.
 template <typename Index, typename PointsPolicy, typename Features>
 auto compute_vertex_quadrics(const tf::half_edges<Index> &he,
                              const tf::points<PointsPolicy> &points,
                              const Features &features,
-                             double feature_weight)
+                             double feature_weight, double point_weight)
     -> tf::buffer<quadric> {
   if (features.empty())
-    return compute_vertex_quadrics(he, points);
+    return compute_vertex_quadrics(he, points, point_weight);
 
   Index n_faces = Index(he.face_half_edge_handles().size());
   Index n_verts = Index(he.vertex_half_edge_handles().size());
 
-  // Pass 1: face quadrics + face normals (parallel)
   tf::buffer<quadric> face_quadrics;
   face_quadrics.allocate(n_faces);
   tf::buffer<double> face_normals;
@@ -341,7 +359,6 @@ auto compute_vertex_quadrics(const tf::half_edges<Index> &he,
       [](const double &local, double &total) { total += local; });
   double w = (n_faces > 0) ? feature_weight * trace_sum / n_faces : 0;
 
-  // Pass 2: accumulate face quadrics + feature penalty quadrics per vertex
   tf::buffer<quadric> vertex_quadrics;
   vertex_quadrics.allocate(n_verts);
 
@@ -354,11 +371,9 @@ auto compute_vertex_quadrics(const tf::half_edges<Index> &he,
           return;
         auto cur = vhe;
         do {
-          // Sum face quadric
           if (he.is_simple(tf::unsafe, cur))
             vq += face_quadrics[he.face_handle(tf::unsafe, cur).id()];
 
-          // Check if this edge is a feature edge
           if (w > 0) {
             auto eid = he.edge_handle(tf::unsafe, cur).id();
             if (features.is_feature(eid)) {
@@ -367,7 +382,6 @@ auto compute_vertex_quadrics(const tf::half_edges<Index> &he,
                   he.is_simple(tf::unsafe, opp)) {
                 auto f0 = he.face_handle(tf::unsafe, cur).id();
                 auto f1 = he.face_handle(tf::unsafe, opp).id();
-                // Edge direction
                 auto v0 = he.start_vertex_handle(tf::unsafe, cur).id();
                 auto v1 = he.end_vertex_handle(tf::unsafe, cur).id();
                 double ed[3] = {double(points[v1][0]) - double(points[v0][0]),
@@ -388,12 +402,10 @@ auto compute_vertex_quadrics(const tf::half_edges<Index> &he,
                 double pv[3] = {double(points[vi][0]), double(points[vi][1]),
                                 double(points[vi][2])};
 
-                // Add constraint plane for each adjacent face
                 for (Index fi : {Index(f0), Index(f1)}) {
                   double fn[3] = {face_normals[fi * 3 + 0],
                                   face_normals[fi * 3 + 1],
                                   face_normals[fi * 3 + 2]};
-                  // Constraint normal: edge_dir x face_normal
                   double nc[3] = {ed[1] * fn[2] - ed[2] * fn[1],
                                   ed[2] * fn[0] - ed[0] * fn[2],
                                   ed[0] * fn[1] - ed[1] * fn[0]};
@@ -425,64 +437,100 @@ auto compute_vertex_quadrics(const tf::half_edges<Index> &he,
           if (!cur.is_valid())
             break;
         } while (cur != vhe);
+        double p[3] = {double(points[vi][0]), double(points[vi][1]),
+                       double(points[vi][2])};
+        tf::remesh::add_point_term(vq, p, point_weight);
       });
 
   return vertex_quadrics;
 }
 
 /// @ingroup remesh
-/// @brief Compute the quadric collapse error for an edge.
-///
-/// Combines the vertex quadrics, solves for the optimal point, and
-/// returns the square root of the quadric error at that point.
-/// For boundary vertices, evaluates at the surviving vertex instead.
+/// @brief The combined quadric's value at the point a collapse is placed at,
+/// with that point: the optimum, the surviving vertex for a boundary vertex,
+/// or the best of the endpoints and the midpoint where the solve declines.
 template <typename Real, typename Index, typename PointsPolicy>
-auto collapse_error_quadric(const tf::buffer<quadric> &quadrics,
-                            const tf::points<PointsPolicy> &points,
-                            const tf::half_edges<Index> &he,
-                            tf::half_edge_handle<Index> heh,
-                            double stabilizer = 0) -> Real {
+auto placed_collapse_value(const tf::buffer<quadric> &quadrics,
+                           const tf::points<PointsPolicy> &points,
+                           const tf::half_edges<Index> &he,
+                           tf::half_edge_handle<Index> heh)
+    -> std::pair<double, tf::point<Real, 3>> {
   auto v0 = he.start_vertex_handle(tf::unsafe, heh).id();
   auto v1 = he.end_vertex_handle(tf::unsafe, heh).id();
   quadric q = quadrics[v0];
   q += quadrics[v1];
+  auto p0 = tf::make_point(Real(points[v0][0]), Real(points[v0][1]),
+                           Real(points[v0][2]));
   if (he.is_boundary_vertex(v0) || he.is_boundary_vertex(v1))
-    return tf::sqrt(std::max(Real(q.evaluate(points[v0])), Real(0)));
+    return {q.evaluate(p0), p0};
+  auto p1 = tf::make_point(Real(points[v1][0]), Real(points[v1][1]),
+                           Real(points[v1][2]));
   auto mid = tf::make_point(Real(points[v0][0] + points[v1][0]) / 2,
                             Real(points[v0][1] + points[v1][1]) / 2,
                             Real(points[v0][2] + points[v1][2]) / 2);
-  if (auto opt = solve_optimal_quadric<Real>(q, mid, stabilizer))
-    return tf::sqrt(std::max(Real(q.evaluate(*opt)), Real(0)));
-  auto e0 = q.evaluate(points[v0]);
-  auto e1 = q.evaluate(points[v1]);
-  return tf::sqrt(std::max(Real(std::min({e0, e1, q.evaluate(mid)})), Real(0)));
+  if (auto opt = solve_optimal_quadric<Real>(q, mid))
+    return {q.evaluate(*opt), *opt};
+  return std::min({std::make_pair(q.evaluate(p0), p0),
+                   std::make_pair(q.evaluate(p1), p1),
+                   std::make_pair(q.evaluate(mid), mid)});
 }
 
 /// @ingroup remesh
-/// @brief Compute the quadric-optimal collapse point.
-///
-/// Tries pseudoinverse solve first; falls back to the best of v0, v1, or
-/// their midpoint (whichever minimizes the combined quadric error).
-template <typename Real, typename Index, typename PointsPolicy>
-auto collapsed_point_quadric(const tf::buffer<quadric> &quadrics,
-                             const tf::points<PointsPolicy> &points, Index v0,
-                             Index v1, double stabilizer = 0)
-    -> tf::point<Real, 3> {
-  quadric q = quadrics[v0];
-  q += quadrics[v1];
-  auto mid = tf::make_point(Real(points[v0][0] + points[v1][0]) / 2,
-                            Real(points[v0][1] + points[v1][1]) / 2,
-                            Real(points[v0][2] + points[v1][2]) / 2);
-  if (auto opt = solve_optimal_quadric<Real>(q, mid, stabilizer))
-    return *opt;
-  auto p0 = tf::make_point(Real(points[v0][0]), Real(points[v0][1]),
-                            Real(points[v0][2]));
-  auto p1 = tf::make_point(Real(points[v1][0]), Real(points[v1][1]),
-                            Real(points[v1][2]));
-  auto e0 = std::make_pair(q.evaluate(p0), p0);
-  auto e1 = std::make_pair(q.evaluate(p1), p1);
-  auto em = std::make_pair(q.evaluate(mid), mid);
-  return std::min({e0, e1, em}).second;
+/// @brief The combined quadric's value at the point a collapse is placed at,
+/// or at @p at when one is stated, with that point.
+template <typename Real, typename Index, typename PointsPolicy, typename At>
+auto collapse_value(const tf::buffer<quadric> &quadrics,
+                    const tf::points<PointsPolicy> &points,
+                    const tf::half_edges<Index> &he,
+                    tf::half_edge_handle<Index> heh, const At &at)
+    -> std::pair<double, tf::point<Real, 3>> {
+  if constexpr (std::is_same_v<At, tf::none_t>) {
+    return placed_collapse_value<Real>(quadrics, points, he, heh);
+  } else {
+    quadric q = quadrics[he.start_vertex_handle(tf::unsafe, heh).id()];
+    q += quadrics[he.end_vertex_handle(tf::unsafe, heh).id()];
+    return {q.evaluate(at), at};
+  }
+}
+
+/// @ingroup remesh
+/// @brief The quadric collapse error for an edge, the root of the combined
+/// quadric's value at the placed point (or at @p at): the score a collapse is
+/// ranked by.
+template <typename Real, typename Index, typename PointsPolicy,
+          typename At = tf::none_t>
+auto collapse_error_quadric(const tf::buffer<quadric> &quadrics,
+                            const tf::points<PointsPolicy> &points,
+                            const tf::half_edges<Index> &he,
+                            tf::half_edge_handle<Index> heh,
+                            const At &at = tf::none) -> Real {
+  auto value = collapse_value<Real>(quadrics, points, he, heh, at).first;
+  return tf::sqrt(std::max(Real(value), Real(0)));
+}
+
+/// @ingroup remesh
+/// @brief The distance a collapse moves the surface, the error an error budget
+/// reads: the collapse error less the point terms of its two vertices at the
+/// placed point.
+template <typename Real, typename Index, typename PointsPolicy,
+          typename At = tf::none_t>
+auto collapse_distance_quadric(const tf::buffer<quadric> &quadrics,
+                               const tf::points<PointsPolicy> &points,
+                               const tf::half_edges<Index> &he,
+                               tf::half_edge_handle<Index> heh,
+                               double point_weight, const At &at = tf::none)
+    -> Real {
+  auto [value, x] = collapse_value<Real>(quadrics, points, he, heh, at);
+  for (auto v : {he.start_vertex_handle(tf::unsafe, heh).id(),
+                 he.end_vertex_handle(tf::unsafe, heh).id()}) {
+    double d2 = 0;
+    for (int i = 0; i < 3; ++i) {
+      double t = double(x[i]) - double(points[v][i]);
+      d2 += t * t;
+    }
+    value -= point_weight * d2;
+  }
+  return tf::sqrt(std::max(Real(value), Real(0)));
 }
 
 /// @ingroup remesh
@@ -508,6 +556,21 @@ auto collapsed_point_quadric_direct(const tf::buffer<quadric> &quadrics,
   auto e1 = std::make_pair(q.evaluate(p1), p1);
   auto em = std::make_pair(q.evaluate(mid), mid);
   return std::min({e0, e1, em}).second;
+}
+
+/// @ingroup remesh
+/// @brief The endpoint of lower combined quadric error, v0 on a tie.
+template <typename Real, typename Index, typename PointsPolicy>
+auto collapse_endpoint_quadric(const tf::buffer<quadric> &quadrics,
+                               const tf::points<PointsPolicy> &points,
+                               Index v0, Index v1) -> tf::point<Real, 3> {
+  quadric q = quadrics[v0];
+  q += quadrics[v1];
+  auto p0 = tf::make_point(Real(points[v0][0]), Real(points[v0][1]),
+                           Real(points[v0][2]));
+  auto p1 = tf::make_point(Real(points[v1][0]), Real(points[v1][1]),
+                           Real(points[v1][2]));
+  return q.evaluate(p1) < q.evaluate(p0) ? p1 : p0;
 }
 
 /// @ingroup remesh
