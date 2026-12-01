@@ -38,77 +38,52 @@ template <typename Real> struct metric_point_batch_result_t {
 };
 
 // ============================================================================
-// Helper: copy a tf::point<Real,3> into a fresh wasm_ndarray<Real> [3]
-// ============================================================================
-
-template <typename Real, typename PointLike>
-inline auto cmp_point_to_ndarray(const PointLike &pt) -> wasm_ndarray<Real> {
-  tf::buffer<Real> buf;
-  buf.allocate(3);
-  auto *p = buf.data();
-  p[0] = pt[0];
-  p[1] = pt[1];
-  p[2] = pt[2];
-  return wasm_ndarray<Real>::from_buffer(std::move(buf), {3});
-}
-
-// ============================================================================
 // PP helpers (prim × prim)
 // ============================================================================
 
 template <typename Real>
+inline auto pp_fill(const prim_batch<Real> &a, const prim_batch<Real> &b,
+                    int count, Real *pts_dst, Real *dist_dst) -> void {
+  dispatch_pair_batch(
+      [&](const auto &ra, const auto &rb) {
+        auto compute = [&](int i) {
+          auto r = tf::closest_metric_point(ra[i], rb[i]);
+          dist_dst[i] = static_cast<Real>(r.metric);
+          auto *p = pts_dst + i * 3;
+          p[0] = r.point[0];
+          p[1] = r.point[1];
+          p[2] = r.point[2];
+        };
+        if (count >= 1000)
+          tf::parallel_for_each(tf::make_sequence_range(count), compute);
+        else
+          for (int i = 0; i < count; ++i)
+            compute(i);
+      },
+      a, b, count);
+}
+
+template <typename Real>
 inline auto pp_single(const Real *a, prim_type ta, const Real *b, prim_type tb,
                       int va, int vb) -> metric_point_result_t<Real> {
-  return dispatch_pair(
-      [](const auto &pa, const auto &pb) -> metric_point_result_t<Real> {
-        auto r = tf::closest_metric_point(pa, pb);
-        return {cmp_point_to_ndarray<Real>(r.point),
-                static_cast<Real>(r.metric)};
-      },
-      a, ta, b, tb, va, vb);
+  tf::buffer<Real> pt;
+  pt.allocate(3);
+  Real d;
+  pp_fill<Real>({a, ta, 0, va}, {b, tb, 0, vb}, 1, pt.data(), &d);
+  return {wasm_ndarray<Real>::from_buffer(std::move(pt), {3}), d};
 }
 
 template <typename Real>
 inline auto pp_batch(wasm_ndarray<Real> &a, prim_type ta, wasm_ndarray<Real> &b,
                      prim_type tb) -> metric_point_batch_result_t<Real> {
-  int va = poly_verts(a, ta);
-  int vb = poly_verts(b, tb);
-  int sa = stride_of(a, ta);
-  int sb = stride_of(b, tb);
-  bool ba = is_batch(a, ta);
-  bool bb = is_batch(b, tb);
-  int n = ba ? batch_count(a, ta) : batch_count(b, tb);
-  int stride_a = ba ? sa : 0;
-  int stride_b = bb ? sb : 0;
-
-  const Real *pa = a.raw_data();
-  const Real *pb = b.raw_data();
+  int n = is_batch(a, ta) ? batch_count(a, ta) : batch_count(b, tb);
 
   tf::buffer<Real> pts;
   pts.allocate(n * 3);
   tf::buffer<Real> dists;
   dists.allocate(n);
-  Real *pts_dst = pts.data();
-  Real *dist_dst = dists.data();
-
-  auto compute = [=](int i) {
-    auto r = dispatch_pair(
-        [](const auto &a, const auto &b) {
-          return tf::closest_metric_point(a, b);
-        },
-        pa + i * stride_a, ta, pb + i * stride_b, tb, va, vb);
-    dist_dst[i] = static_cast<Real>(r.metric);
-    auto *p = pts_dst + i * 3;
-    p[0] = r.point[0];
-    p[1] = r.point[1];
-    p[2] = r.point[2];
-  };
-
-  if (n >= 1000)
-    tf::parallel_for_each(tf::make_sequence_range(n), compute);
-  else
-    for (int i = 0; i < n; ++i)
-      compute(i);
+  pp_fill<Real>(make_prim_batch(a, ta), make_prim_batch(b, tb), n, pts.data(),
+                dists.data());
 
   return {wasm_ndarray<Real>::from_buffer(std::move(pts), {n, 3}),
           wasm_ndarray<Real>::from_buffer(std::move(dists), {n})};

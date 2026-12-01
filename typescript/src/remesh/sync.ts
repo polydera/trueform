@@ -47,12 +47,16 @@ export function _regionsNd(preserveRegions: RegionsInput | undefined,
 
 /** Options for quadric error metric decimation. */
 export interface DecimateOptions {
-  /** Worst triangle quality allowed after a collapse, in [0,1] (1 = equilateral).
-   *  Negative disables (default), 0 = never worsen, >0 = quality floor. Default: -1 */
+  /** Worst triangle quality allowed after a collapse: twice the inradius over the
+   *  circumradius, in [0,1] (1 = equilateral, 0.47 = a circumradius of 2.14
+   *  inradii). Negative disables (default), 0 = never worsen, >0 = quality
+   *  floor. Default: -1 */
   minQuality?: number;
   /** If true, boundary edges are never collapsed. Default: true */
   preserveBoundary?: boolean;
-  /** Tikhonov stabilizer for quadric solve. Default: 1e-3 */
+  /** Weight of the point term every vertex quadric carries: a collapse also
+   *  pays it times the squared distance its vertices move, so collapses on a
+   *  flat region rank by how far they move the vertices. Default: 1e-3 */
   stabilizer?: number;
   /** Use parallel partitioned collapse. Default: true */
   parallel?: boolean;
@@ -72,8 +76,10 @@ export interface RemeshOptions {
   iterations?: number;
   /** Tangential relaxation iterations per outer iteration. Default: 3 */
   relaxationIters?: number;
-  /** Worst triangle quality allowed after a collapse, in [0,1] (1 = equilateral).
-   *  Negative disables, 0 = never worsen, >0 = quality floor. Default: 0.3 */
+  /** Worst triangle quality allowed after a collapse: twice the inradius over the
+   *  circumradius, in [0,1] (1 = equilateral, 0.47 = a circumradius of 2.14
+   *  inradii). Negative disables, 0 = never worsen, >0 = quality floor.
+   *  Default: 0.47 */
   minQuality?: number;
   /** Damping factor for tangential relaxation in (0, 1]. Default: 0.5 */
   lambda?: number;
@@ -144,12 +150,16 @@ export interface SimplifyOptions {
   relaxationIters?: number;
   /** Damping factor for tangential relaxation in (0, 1]. Default: 0.5 */
   lambda?: number;
-  /** Worst triangle quality allowed after a collapse, in [0,1] (1 = equilateral).
-   *  Negative disables, 0 = never worsen, >0 = quality floor. Default: 0.3 */
+  /** Worst triangle quality allowed after a collapse: twice the inradius over the
+   *  circumradius, in [0,1] (1 = equilateral, 0.47 = a circumradius of 2.14
+   *  inradii). Negative disables, 0 = never worsen, >0 = quality floor.
+   *  Default: 0.47 */
   minQuality?: number;
   /** If true, boundary edges are never collapsed. Default: true */
   preserveBoundary?: boolean;
-  /** Tikhonov stabilizer for quadric solve. Default: 1e-3 */
+  /** Weight of the point term every vertex quadric carries: a collapse also
+   *  pays it times the squared distance its vertices move, so collapses on a
+   *  flat region rank by how far they move the vertices. Default: 1e-3 */
   stabilizer?: number;
   /** Use parallel partitioned collapse. Default: true */
   parallel?: boolean;
@@ -181,7 +191,7 @@ export function isotropicRemeshed(m: Mesh, targetLength: number,
       targetLength,
       opts?.iterations ?? 3,
       opts?.relaxationIters ?? 3,
-      opts?.minQuality ?? 0.3,
+      opts?.minQuality ?? 0.47,
       opts?.lambda ?? 0.5,
       opts?.preserveBoundary ?? true,
       opts?.useQuadric ?? false,
@@ -217,7 +227,7 @@ export function simplified(m: Mesh, opts?: SimplifyOptions): Mesh | RemeshWithRe
       m._handle,
       opts?.errorRel ?? 0.002,
       opts?.optimizeIterations ?? 3,
-      opts?.minQuality ?? 0.3,
+      opts?.minQuality ?? 0.47,
       opts?.preserveBoundary ?? true,
       opts?.stabilizer ?? 1e-3,
       opts?.parallel ?? true,

@@ -31,95 +31,40 @@ namespace ts {
 // ============================================================================
 
 template <typename Real>
+inline auto pp_fill_d2(const prim_batch<Real> &a, const prim_batch<Real> &b,
+                        int count, Real *dst) -> void {
+  dispatch_pair_batch(
+      [&](const auto &ra, const auto &rb) {
+        auto compute = [&](int i) {
+          dst[i] = static_cast<Real>(tf::distance2(ra[i], rb[i]));
+        };
+        if (count >= 5000)
+          tf::parallel_for_each(tf::make_sequence_range(count), compute);
+        else
+          for (int i = 0; i < count; ++i)
+            compute(i);
+      },
+      a, b, count);
+}
+
+template <typename Real>
 inline auto pp_single_d2(const Real *a, prim_type ta, const Real *b,
                          prim_type tb, int va, int vb) -> Real {
-  return dispatch_pair(
-      [](const auto &pa, const auto &pb) -> Real {
-        return tf::distance2(pa, pb);
-      },
-      a, ta, b, tb, va, vb);
+  Real d;
+  pp_fill_d2<Real>({a, ta, 0, va}, {b, tb, 0, vb}, 1, &d);
+  return d;
 }
 
 template <typename Real>
 inline auto pp_batch_d2(wasm_ndarray<Real> &a, prim_type ta,
                         wasm_ndarray<Real> &b, prim_type tb)
     -> wasm_ndarray<Real> {
-  int va = poly_verts(a, ta);
-  int vb = poly_verts(b, tb);
-  int sa = stride_of(a, ta);
-  int sb = stride_of(b, tb);
-  bool ba = is_batch(a, ta);
-  bool bb = is_batch(b, tb);
-  int n = ba ? batch_count(a, ta) : batch_count(b, tb);
-  int stride_a = ba ? sa : 0;
-  int stride_b = bb ? sb : 0;
-
-  const Real *pa = a.raw_data();
-  const Real *pb = b.raw_data();
+  int n = is_batch(a, ta) ? batch_count(a, ta) : batch_count(b, tb);
 
   tf::buffer<Real> out;
   out.allocate(n);
-  Real *dst = out.data();
-
-  auto compute = [=](int i) {
-    dst[i] =
-        pp_single_d2<Real>(pa + i * stride_a, ta, pb + i * stride_b, tb, va, vb);
-  };
-
-  if (n >= 5000)
-    tf::parallel_for_each(tf::make_sequence_range(n), compute);
-  else
-    for (int i = 0; i < n; ++i)
-      compute(i);
-
-  return wasm_ndarray<Real>::from_buffer(std::move(out), {n});
-}
-
-// ============================================================================
-// PP helpers — distance (prim × prim)
-// ============================================================================
-
-template <typename Real>
-inline auto pp_single_d(const Real *a, prim_type ta, const Real *b,
-                        prim_type tb, int va, int vb) -> Real {
-  return dispatch_pair(
-      [](const auto &pa, const auto &pb) -> Real {
-        return tf::distance(pa, pb);
-      },
-      a, ta, b, tb, va, vb);
-}
-
-template <typename Real>
-inline auto pp_batch_d(wasm_ndarray<Real> &a, prim_type ta,
-                       wasm_ndarray<Real> &b, prim_type tb)
-    -> wasm_ndarray<Real> {
-  int va = poly_verts(a, ta);
-  int vb = poly_verts(b, tb);
-  int sa = stride_of(a, ta);
-  int sb = stride_of(b, tb);
-  bool ba = is_batch(a, ta);
-  bool bb = is_batch(b, tb);
-  int n = ba ? batch_count(a, ta) : batch_count(b, tb);
-  int stride_a = ba ? sa : 0;
-  int stride_b = bb ? sb : 0;
-
-  const Real *pa = a.raw_data();
-  const Real *pb = b.raw_data();
-
-  tf::buffer<Real> out;
-  out.allocate(n);
-  Real *dst = out.data();
-
-  auto compute = [=](int i) {
-    dst[i] =
-        pp_single_d<Real>(pa + i * stride_a, ta, pb + i * stride_b, tb, va, vb);
-  };
-
-  if (n >= 5000)
-    tf::parallel_for_each(tf::make_sequence_range(n), compute);
-  else
-    for (int i = 0; i < n; ++i)
-      compute(i);
+  pp_fill_d2<Real>(make_prim_batch(a, ta), make_prim_batch(b, tb), n,
+                    out.data());
 
   return wasm_ndarray<Real>::from_buffer(std::move(out), {n});
 }
@@ -129,39 +74,83 @@ inline auto pp_batch_d(wasm_ndarray<Real> &a, prim_type ta,
 // ============================================================================
 
 template <typename Real, typename FormT>
+inline auto fp_fill_d2(FormT &m, const prim_batch<Real> &b, int count,
+                        Real *dst) -> void {
+  m.with_form([&](const auto &form) {
+    dispatch_batch(
+        [&](const auto &prims) {
+          auto compute = [&](int i) {
+            dst[i] = static_cast<Real>(tf::distance2(form, prims[i]));
+          };
+          if (count >= 100)
+            tf::parallel_for_each(tf::make_sequence_range(count), compute);
+          else
+            for (int i = 0; i < count; ++i)
+              compute(i);
+        },
+        b, count);
+  });
+}
+
+template <typename Real, typename FormT>
 inline auto fp_single_d2(FormT &m, const Real *b, prim_type tb, int vb)
     -> Real {
-  return m.with_form([&](const auto &form) -> Real {
-    return dispatch_single(
-        [&](const auto &pb) -> Real { return tf::distance2(form, pb); }, b, tb,
-        vb);
-  });
+  Real d;
+  fp_fill_d2<Real>(m, {b, tb, 0, vb}, 1, &d);
+  return d;
 }
 
 template <typename Real, typename FormT>
 inline auto fp_batch_d2(FormT &m, wasm_ndarray<Real> &b, prim_type tb)
     -> wasm_ndarray<Real> {
-  int vb = poly_verts(b, tb);
-  int sb = stride_of(b, tb);
   int n = batch_count(b, tb);
-  const Real *pb = b.raw_data();
 
   tf::buffer<Real> out;
   out.allocate(n);
-  Real *dst = out.data();
+  fp_fill_d2<Real>(m, make_prim_batch(b, tb), n, out.data());
 
-  m.with_form([&](const auto &form) {
-    auto compute = [&](int i) {
-      dst[i] = dispatch_single(
-          [&](const auto &prim) -> Real { return tf::distance2(form, prim); },
-          pb + i * sb, tb, vb);
-    };
-    if (n >= 100)
-      tf::parallel_for_each(tf::make_sequence_range(n), compute);
-    else
-      for (int i = 0; i < n; ++i)
-        compute(i);
-  });
+  return wasm_ndarray<Real>::from_buffer(std::move(out), {n});
+}
+
+// ============================================================================
+// PP helpers — distance (prim × prim)
+// ============================================================================
+
+template <typename Real>
+inline auto pp_fill_d(const prim_batch<Real> &a, const prim_batch<Real> &b,
+                        int count, Real *dst) -> void {
+  dispatch_pair_batch(
+      [&](const auto &ra, const auto &rb) {
+        auto compute = [&](int i) {
+          dst[i] = static_cast<Real>(tf::distance(ra[i], rb[i]));
+        };
+        if (count >= 5000)
+          tf::parallel_for_each(tf::make_sequence_range(count), compute);
+        else
+          for (int i = 0; i < count; ++i)
+            compute(i);
+      },
+      a, b, count);
+}
+
+template <typename Real>
+inline auto pp_single_d(const Real *a, prim_type ta, const Real *b,
+                         prim_type tb, int va, int vb) -> Real {
+  Real d;
+  pp_fill_d<Real>({a, ta, 0, va}, {b, tb, 0, vb}, 1, &d);
+  return d;
+}
+
+template <typename Real>
+inline auto pp_batch_d(wasm_ndarray<Real> &a, prim_type ta,
+                        wasm_ndarray<Real> &b, prim_type tb)
+    -> wasm_ndarray<Real> {
+  int n = is_batch(a, ta) ? batch_count(a, ta) : batch_count(b, tb);
+
+  tf::buffer<Real> out;
+  out.allocate(n);
+  pp_fill_d<Real>(make_prim_batch(a, ta), make_prim_batch(b, tb), n,
+                    out.data());
 
   return wasm_ndarray<Real>::from_buffer(std::move(out), {n});
 }
@@ -171,38 +160,40 @@ inline auto fp_batch_d2(FormT &m, wasm_ndarray<Real> &b, prim_type tb)
 // ============================================================================
 
 template <typename Real, typename FormT>
-inline auto fp_single_d(FormT &m, const Real *b, prim_type tb, int vb) -> Real {
-  return m.with_form([&](const auto &form) -> Real {
-    return dispatch_single(
-        [&](const auto &pb) -> Real { return tf::distance(form, pb); }, b, tb,
-        vb);
+inline auto fp_fill_d(FormT &m, const prim_batch<Real> &b, int count,
+                        Real *dst) -> void {
+  m.with_form([&](const auto &form) {
+    dispatch_batch(
+        [&](const auto &prims) {
+          auto compute = [&](int i) {
+            dst[i] = static_cast<Real>(tf::distance(form, prims[i]));
+          };
+          if (count >= 100)
+            tf::parallel_for_each(tf::make_sequence_range(count), compute);
+          else
+            for (int i = 0; i < count; ++i)
+              compute(i);
+        },
+        b, count);
   });
+}
+
+template <typename Real, typename FormT>
+inline auto fp_single_d(FormT &m, const Real *b, prim_type tb, int vb)
+    -> Real {
+  Real d;
+  fp_fill_d<Real>(m, {b, tb, 0, vb}, 1, &d);
+  return d;
 }
 
 template <typename Real, typename FormT>
 inline auto fp_batch_d(FormT &m, wasm_ndarray<Real> &b, prim_type tb)
     -> wasm_ndarray<Real> {
-  int vb = poly_verts(b, tb);
-  int sb = stride_of(b, tb);
   int n = batch_count(b, tb);
-  const Real *pb = b.raw_data();
 
   tf::buffer<Real> out;
   out.allocate(n);
-  Real *dst = out.data();
-
-  m.with_form([&](const auto &form) {
-    auto compute = [&](int i) {
-      dst[i] = dispatch_single(
-          [&](const auto &prim) -> Real { return tf::distance(form, prim); },
-          pb + i * sb, tb, vb);
-    };
-    if (n >= 100)
-      tf::parallel_for_each(tf::make_sequence_range(n), compute);
-    else
-      for (int i = 0; i < n; ++i)
-        compute(i);
-  });
+  fp_fill_d<Real>(m, make_prim_batch(b, tb), n, out.data());
 
   return wasm_ndarray<Real>::from_buffer(std::move(out), {n});
 }

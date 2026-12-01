@@ -47,7 +47,7 @@ describe("Remesh", () => {
     const sphere = tf.sphereMesh(1.0, 15, 15);
 
     const dec = tf.decimated(sphere, 0.5, {
-      minQuality: 0.3,
+      minQuality: 0.47,
       preserveBoundary: false,
       stabilizer: 1e-3,
     });
@@ -352,7 +352,7 @@ describe("Remesh", () => {
     const sphere = tf.sphereMesh(1.0, 15, 15, { dtype: "float64" });
 
     const dec = tf.decimated(sphere, 0.5, {
-      minQuality: 0.3,
+      minQuality: 0.47,
       preserveBoundary: false,
       stabilizer: 1e-3,
     });

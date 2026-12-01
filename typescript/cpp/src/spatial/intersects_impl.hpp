@@ -32,47 +32,38 @@ namespace ts {
 // ============================================================================
 
 template <typename Real>
+inline auto pp_fill(const prim_batch<Real> &a, const prim_batch<Real> &b,
+                    int count, std::int8_t *dst) -> void {
+  dispatch_pair_batch(
+      [&](const auto &ra, const auto &rb) {
+        auto compute = [&](int i) {
+          dst[i] = tf::intersects(ra[i], rb[i]) ? 1 : 0;
+        };
+        if (count >= 1000)
+          tf::parallel_for_each(tf::make_sequence_range(count), compute);
+        else
+          for (int i = 0; i < count; ++i)
+            compute(i);
+      },
+      a, b, count);
+}
+
+template <typename Real>
 inline auto pp_single(const Real *a, prim_type ta, const Real *b, prim_type tb,
                       int va, int vb) -> bool {
-  return dispatch_pair(
-      [](const auto &pa, const auto &pb) -> bool {
-        return tf::intersects(pa, pb);
-      },
-      a, ta, b, tb, va, vb);
+  std::int8_t hit;
+  pp_fill<Real>({a, ta, 0, va}, {b, tb, 0, vb}, 1, &hit);
+  return hit != 0;
 }
 
 template <typename Real>
 inline auto pp_batch(wasm_ndarray<Real> &a, prim_type ta, wasm_ndarray<Real> &b,
                      prim_type tb) -> wasm_ndarray<std::int8_t> {
-  int va = poly_verts(a, ta);
-  int vb = poly_verts(b, tb);
-  int sa = stride_of(a, ta);
-  int sb = stride_of(b, tb);
-  bool ba = is_batch(a, ta);
-  bool bb = is_batch(b, tb);
-  int n = ba ? batch_count(a, ta) : batch_count(b, tb);
-  int stride_a = ba ? sa : 0;
-  int stride_b = bb ? sb : 0;
-
-  const Real *pa = a.raw_data();
-  const Real *pb = b.raw_data();
+  int n = is_batch(a, ta) ? batch_count(a, ta) : batch_count(b, tb);
 
   tf::buffer<std::int8_t> out;
   out.allocate(n);
-  std::int8_t *dst = out.data();
-
-  auto compute = [=](int i) {
-    dst[i] = pp_single<Real>(pa + i * stride_a, ta, pb + i * stride_b, tb, va,
-                             vb)
-                 ? 1
-                 : 0;
-  };
-
-  if (n >= 1000)
-    tf::parallel_for_each(tf::make_sequence_range(n), compute);
-  else
-    for (int i = 0; i < n; ++i)
-      compute(i);
+  pp_fill<Real>(make_prim_batch(a, ta), make_prim_batch(b, tb), n, out.data());
 
   return wasm_ndarray<std::int8_t>::from_buffer(std::move(out), {n});
 }
@@ -82,42 +73,39 @@ inline auto pp_batch(wasm_ndarray<Real> &a, prim_type ta, wasm_ndarray<Real> &b,
 // ============================================================================
 
 template <typename Real, typename FormT>
-inline auto fp_single(FormT &m, const Real *b, prim_type tb, int vb) -> bool {
-  return m.with_form([&](const auto &form) -> bool {
-    return dispatch_single(
-        [&](const auto &pb) -> bool { return tf::intersects(form, pb); }, b, tb,
-        vb);
+inline auto fp_fill(FormT &m, const prim_batch<Real> &b, int count,
+                    std::int8_t *dst) -> void {
+  m.with_form([&](const auto &form) {
+    dispatch_batch(
+        [&](const auto &prims) {
+          auto compute = [&](int i) {
+            dst[i] = tf::intersects(form, prims[i]) ? 1 : 0;
+          };
+          if (count >= 100)
+            tf::parallel_for_each(tf::make_sequence_range(count), compute);
+          else
+            for (int i = 0; i < count; ++i)
+              compute(i);
+        },
+        b, count);
   });
+}
+
+template <typename Real, typename FormT>
+inline auto fp_single(FormT &m, const Real *b, prim_type tb, int vb) -> bool {
+  std::int8_t hit;
+  fp_fill<Real>(m, {b, tb, 0, vb}, 1, &hit);
+  return hit != 0;
 }
 
 template <typename Real, typename FormT>
 inline auto fp_batch(FormT &m, wasm_ndarray<Real> &b, prim_type tb)
     -> wasm_ndarray<std::int8_t> {
-  int vb = poly_verts(b, tb);
-  int sb = stride_of(b, tb);
   int n = batch_count(b, tb);
-  const Real *pb = b.raw_data();
 
   tf::buffer<std::int8_t> out;
   out.allocate(n);
-  std::int8_t *dst = out.data();
-
-  m.with_form([&](const auto &form) {
-    auto compute = [&](int i) {
-      dst[i] = dispatch_single(
-                   [&](const auto &prim) -> bool {
-                     return tf::intersects(form, prim);
-                   },
-                   pb + i * sb, tb, vb)
-                   ? 1
-                   : 0;
-    };
-    if (n >= 100)
-      tf::parallel_for_each(tf::make_sequence_range(n), compute);
-    else
-      for (int i = 0; i < n; ++i)
-        compute(i);
-  });
+  fp_fill<Real>(m, make_prim_batch(b, tb), n, out.data());
 
   return wasm_ndarray<std::int8_t>::from_buffer(std::move(out), {n});
 }

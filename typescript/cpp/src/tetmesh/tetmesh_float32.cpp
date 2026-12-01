@@ -24,4 +24,11 @@ EMSCRIPTEN_BINDINGS(trueform_tetmesh_float32) {
                        &sync_tet_mesh_with_index_map<Real>);
   emscripten::function("dispatch_tet_mesh_with_index_map_float32",
                        &async_tet_mesh_with_index_map<Real>);
+  emscripten::function("tet_mesh_sites_float32", &sync_tet_mesh_sites<Real>);
+  emscripten::function("dispatch_tet_mesh_sites_float32",
+                       &async_tet_mesh_sites<Real>);
+  emscripten::function("tet_mesh_with_index_map_sites_float32",
+                       &sync_tet_mesh_with_index_map_sites<Real>);
+  emscripten::function("dispatch_tet_mesh_with_index_map_sites_float32",
+                       &async_tet_mesh_with_index_map_sites<Real>);
 }

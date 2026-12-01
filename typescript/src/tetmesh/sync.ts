@@ -13,7 +13,9 @@
 
 import { native } from "../native";
 import { NDArray } from "../ndarray/NDArray";
-import type { NDArrayFloat64, NDArrayInt32 } from "../ndarray/NDArray";
+import type {
+  NDArrayFloat32, NDArrayFloat64, NDArrayInt32,
+} from "../ndarray/NDArray";
 import type { FloatDtype } from "../ndarray/dtype";
 import { Mesh } from "../form/Mesh";
 
@@ -61,11 +63,25 @@ export interface TetMeshReport {
   inputBits: number;
   frameBits: number; deepSites: number; deepest: number;
   cornerBitsNeeded: number; minAngle: number; flat: number; inverted: number;
-  negativeCells: number; census: TetConstraintCensus;
+  negativeCells: number;
+  /** The caller's sites the build welded into a smaller site or a surface
+   *  vertex. */
+  sitesWelded: number;
+  /** The caller's sites standing in no kept cell. */
+  sitesOutside: number;
+  census: TetConstraintCensus;
 }
 
 /** How one {@link tetMesh} call runs. */
 export interface TetMeshOpts {
+  /** [S, 3] sites of the mesh beside the surface's own, in the mesh's dtype
+   *  and space: the mesh's transformation places them too. A site inside the
+   *  solid is a cell corner, one on an edge or a face of the surface splits
+   *  it. The order of the output points is not part of the contract;
+   *  a welded site and a site in no kept cell are no point, the index map's
+   *  `sites` names each site's row, -1 for those, and the report counts
+   *  both. */
+  points?: NDArrayFloat32 | NDArrayFloat64;
   /** Cut the crossings the recovery finds, where it finds them (default true);
    *  without it the surface is meshed as given and a crossing in it refuses. */
   splitConstraints?: boolean;
@@ -104,6 +120,9 @@ export interface TetMeshResultWithIndexMap extends TetMeshResult {
   faceFacetOffsets: NDArrayInt32;
   /** The facets each input face lies in, ascending. */
   faceFacets: NDArrayInt32;
+  /** [S] per given site its row of `points`, -1 where it welded into another
+   *  point or stands in no kept cell; empty when no site was given. */
+  sites: NDArrayInt32;
 }
 
 /** @internal */
@@ -121,6 +140,7 @@ export function wrapTetMesh(
     out.facetTriangles = new NDArray(raw.facetTriangles, "int32");
     out.faceFacetOffsets = new NDArray(raw.faceFacetOffsets, "int32");
     out.faceFacets = new NDArray(raw.faceFacets, "int32");
+    out.sites = new NDArray(raw.sites, "int32");
   }
   return out;
 }
@@ -128,14 +148,25 @@ export function wrapTetMesh(
 /** @internal */
 export function tetMeshCall(mesh: Mesh, opts?: TetMeshOpts): [string, unknown[]] {
   const dt = mesh.dtype as FloatDtype;
-  const name = opts?.returnIndexMap ? `tet_mesh_with_index_map_${dt}` : `tet_mesh_${dt}`;
+  const sites = opts?.points;
+  const base = opts?.returnIndexMap ? "tet_mesh_with_index_map" : "tet_mesh";
+  const name = sites ? `${base}_sites_${dt}` : `${base}_${dt}`;
   const budget = opts?.siteBudgetRatio;
   if (budget !== undefined && (!Number.isInteger(budget) || budget < 0))
     throw new Error(`siteBudgetRatio must be a non-negative integer, got ${budget}`);
-  return [name, [
-    mesh._handle, opts?.splitConstraints ?? true, opts?.tolerance ?? 0,
+  if (sites) {
+    if (sites.dtype !== dt)
+      throw new Error(`points must be ${dt} like the mesh, got ${sites.dtype}`);
+    if (sites.ndim !== 2 || sites.shape[1] !== 3)
+      throw new Error(`points must be [S, 3], got [${sites.shape}]`);
+  }
+  const config = [
+    opts?.splitConstraints ?? true, opts?.tolerance ?? 0,
     budget !== undefined, budget ?? 0, opts?.returnReport ?? false,
-  ]];
+  ];
+  return [name, sites
+    ? [mesh._handle, sites._handle, ...config]
+    : [mesh._handle, ...config]];
 }
 
 /** Release every array of a tet mesh. */
@@ -154,8 +185,8 @@ export function deleteTetMesh(result: TetMeshResult | TetMeshResultWithIndexMap)
  * than a float32 holds.
  *
  * @param mesh - A triangle mesh
- * @param opts - `splitConstraints`, the tolerance, the site budget, and whether to
- *   return the report and the index map
+ * @param opts - the sites, `splitConstraints`, the tolerance, the site budget,
+ *   and whether to return the report and the index map
  */
 export function tetMesh(mesh: Mesh, opts: TetMeshOpts & { returnIndexMap: true }): TetMeshResultWithIndexMap;
 export function tetMesh(mesh: Mesh, opts?: TetMeshOpts): TetMeshResult;

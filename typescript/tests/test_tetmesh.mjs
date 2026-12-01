@@ -109,4 +109,53 @@ describe("Tetmesh", () => {
     tf.deleteTetMesh(sync);
     tf.deleteTetMesh(result);
   });
+
+  for (const dtype of ["float32", "float64"]) {
+    test(`tetMesh: interior sites follow the surface's points (${dtype})`, () => {
+      const tf = getTf();
+      const box = tf.boxMesh(1, 1, 1, undefined, undefined, undefined, { dtype });
+      const at = [];
+      for (const x of [-0.25, 0, 0.25])
+        for (const y of [-0.25, 0, 0.25])
+          for (const z of [-0.25, 0, 0.25]) at.push(x, y, z);
+      const data = dtype === "float32" ? new Float32Array(at) : new Float64Array(at);
+      const sites = tf.ndarray(data, [27, 3]);
+      const plain = tf.tetMesh(box);
+      const result = tf.tetMesh(box, { points: sites, returnReport: true, returnIndexMap: true });
+      assert(result.status === tf.TetMeshStatus.meshed, `status ${result.status}`);
+      assert(result.report.sitesWelded === 0 && result.report.sitesOutside === 0, "every site kept");
+      const n = box.numberOfPoints;
+      assert(result.points.shape[0] === n + 27, `points ${result.points.shape[0]}`);
+      const p = result.points.data, row = result.sites.data;
+      assert(row.length === 27, `sites ${row.length}`);
+      let worst = 0;
+      for (let i = 0; i < at.length; i++)
+        worst = Math.max(worst, Math.abs(p[3 * row[Math.floor(i / 3)] + (i % 3)] - at[i]));
+      assert(worst < 1e-6, `worst ${worst}`);
+      assert(result.tetrahedra.shape[0] > plain.tetrahedra.shape[0], "more cells");
+      assert(Math.abs(volumeOf(result) - 1) < 1e-9, `volume ${volumeOf(result)}`);
+      tf.deleteTetMesh(plain);
+      tf.deleteTetMesh(result);
+      sites.delete();
+      box.delete();
+    });
+  }
+
+  test("tetMesh: sites on an edge and in a face are boundary corners, async alike", async () => {
+    const tf = getTf();
+    const box = tf.boxMesh(1, 1, 1);
+    const sites = tf.ndarray(new Float32Array([0, -0.5, -0.5, 0.125, 0.25, 0.5]), [2, 3]);
+    const result = tf.tetMesh(box, { points: sites, returnIndexMap: true });
+    const later = await tf.async.tetMesh(box, { points: sites, returnIndexMap: true });
+    assert(result.status === tf.TetMeshStatus.meshed, `status ${result.status}`);
+    const [s0, s1] = result.sites.data;
+    const corners = Array.from(result.facetTriangles.data);
+    assert(s0 >= 0 && s1 >= 0, "both sites are points");
+    assert(corners.includes(s0) && corners.includes(s1), "both sites on the boundary");
+    assert(sameArray(result.tetrahedra.data, later.tetrahedra.data), "async same cells");
+    tf.deleteTetMesh(result);
+    tf.deleteTetMesh(later);
+    sites.delete();
+    box.delete();
+  });
 });

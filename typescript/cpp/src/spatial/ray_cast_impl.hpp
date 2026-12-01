@@ -50,87 +50,58 @@ template <typename Real> struct ray_cast_form_batch_result_t {
 };
 
 // ============================================================================
-// Prim target helpers (manual dispatch — not all types support ray_cast)
+// Prim target helpers
 // ============================================================================
+
+template <typename Real, typename MinR, typename MaxR>
+inline auto rc_prim_fill(const prim_batch<Real> &rays,
+                         const prim_batch<Real> &target, int count, MinR min_r,
+                         MaxR max_r, std::int8_t *h, Real *t) -> void {
+  auto ray_range = make_prim_range<prim_type::ray>(rays, count);
+  dispatch_batch(
+      [&](const auto &targets) {
+        auto compute = [&](int i) {
+          auto r = tf::ray_cast(ray_range[i], targets[i],
+                                tf::make_ray_config(min_r[i], max_r[i]));
+          h[i] = bool(r) ? 1 : 0;
+          t[i] = r.t;
+        };
+        if (count >= 1000)
+          tf::parallel_for_each(tf::make_sequence_range(count), compute);
+        else
+          for (int i = 0; i < count; ++i)
+            compute(i);
+      },
+      target, count);
+}
 
 template <typename Real>
 inline auto rc_prim_single(const Real *ray_ptr, const Real *b, prim_type tb,
                            int vb, Real min_t, Real max_t)
     -> ray_cast_result_t<Real> {
-  auto ray = as_ray(ray_ptr);
-  auto config = tf::make_ray_config(min_t, max_t);
-  switch (tb) {
-  case prim_type::triangle: {
-    auto r = tf::ray_cast(ray, as_triangle(b), config);
-    return {bool(r), r.t, -1};
-  }
-  case prim_type::polygon: {
-    auto r = tf::ray_cast(ray, as_polygon(b, vb), config);
-    return {bool(r), r.t, -1};
-  }
-  case prim_type::plane: {
-    auto r = tf::ray_cast(ray, as_plane(b), config);
-    return {bool(r), r.t, -1};
-  }
-  case prim_type::segment: {
-    auto r = tf::ray_cast(ray, as_segment(b), config);
-    return {bool(r), r.t, -1};
-  }
-  case prim_type::line: {
-    auto r = tf::ray_cast(ray, as_line(b), config);
-    return {bool(r), r.t, -1};
-  }
-  case prim_type::ray: {
-    auto r = tf::ray_cast(ray, as_ray(b), config);
-    return {bool(r), r.t, -1};
-  }
-  case prim_type::point: {
-    auto r = tf::ray_cast(ray, as_point(b), config);
-    return {bool(r), r.t, -1};
-  }
-  case prim_type::aabb: {
-    auto r = tf::ray_cast(ray, as_aabb(b), config);
-    return {bool(r), r.t, -1};
-  }
-  default:
-    return {false, Real(0), -1};
-  }
+  std::int8_t hit;
+  Real t;
+  rc_prim_fill<Real>({ray_ptr, prim_type::ray, 0, 0}, {b, tb, 0, vb}, 1,
+                     tf::make_constant_range(min_t, 1),
+                     tf::make_constant_range(max_t, 1), &hit, &t);
+  return {hit != 0, t, -1};
 }
 
 template <typename Real, typename MinR, typename MaxR>
 inline auto rc_prim_batch_impl(wasm_ndarray<Real> &rays, wasm_ndarray<Real> &b,
                                prim_type tb, MinR min_r, MaxR max_r)
     -> ray_cast_prim_batch_result_t<Real> {
-  int vb = poly_verts(b, tb);
-  int sb = stride_of(b, tb);
-  bool b_rays = is_batch(rays, prim_type::ray);
-  bool b_tgt = is_batch(b, tb);
-  int n = b_rays ? batch_count(rays, prim_type::ray) : batch_count(b, tb);
-  int stride_ray = b_rays ? 6 : 0;
-  int stride_b = b_tgt ? sb : 0;
-
-  const Real *pr = rays.raw_data();
-  const Real *pb = b.raw_data();
+  int n = is_batch(rays, prim_type::ray)
+              ? batch_count(rays, prim_type::ray)
+              : batch_count(b, tb);
 
   tf::buffer<std::int8_t> hits;
   tf::buffer<Real> ts;
   hits.allocate(n);
   ts.allocate(n);
-  auto *h = hits.data();
-  auto *t = ts.data();
-
-  auto compute = [=](int i) {
-    auto r = rc_prim_single<Real>(pr + i * stride_ray, pb + i * stride_b, tb,
-                                  vb, min_r[i], max_r[i]);
-    h[i] = r.hit ? 1 : 0;
-    t[i] = r.t;
-  };
-
-  if (n >= 1000)
-    tf::parallel_for_each(tf::make_sequence_range(n), compute);
-  else
-    for (int i = 0; i < n; ++i)
-      compute(i);
+  rc_prim_fill<Real>(make_prim_batch(rays, prim_type::ray),
+                     make_prim_batch(b, tb), n, min_r, max_r, hits.data(),
+                     ts.data());
 
   return {wasm_ndarray<std::int8_t>::from_buffer(std::move(hits), {n}),
           wasm_ndarray<Real>::from_buffer(std::move(ts), {n})};

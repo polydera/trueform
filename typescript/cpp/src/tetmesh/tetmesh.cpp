@@ -80,6 +80,8 @@ EMSCRIPTEN_BINDINGS(trueform_tetmesh) {
       .field("flat", &tet_mesh_report_t::flat)
       .field("inverted", &tet_mesh_report_t::inverted)
       .field("negativeCells", &tet_mesh_report_t::negative_cells)
+      .field("sitesWelded", &tet_mesh_report_t::sites_welded)
+      .field("sitesOutside", &tet_mesh_report_t::sites_outside)
       .field("census", &tet_mesh_report_t::census);
 
   emscripten::value_object<tet_mesh_t>("TetMesh")
@@ -96,5 +98,6 @@ EMSCRIPTEN_BINDINGS(trueform_tetmesh) {
       .field("facetOffsets", &tet_mesh_with_index_map_t::facet_offsets)
       .field("facetTriangles", &tet_mesh_with_index_map_t::facet_triangles)
       .field("faceFacetOffsets", &tet_mesh_with_index_map_t::face_facet_offsets)
-      .field("faceFacets", &tet_mesh_with_index_map_t::face_facets);
+      .field("faceFacets", &tet_mesh_with_index_map_t::face_facets)
+      .field("sites", &tet_mesh_with_index_map_t::sites);
 }

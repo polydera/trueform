@@ -23,7 +23,10 @@
 #include "trueform/core/segment.hpp"
 #include "trueform/core/unit_vector_view.hpp"
 #include "trueform/core/vector_view.hpp"
+#include "trueform/core/views/mapped_range.hpp"
+#include "trueform/core/views/sequence_range.hpp"
 #include "trueform/ts/core/wasm_ndarray.hpp"
+#include <stdexcept>
 
 namespace tf {
 namespace ts {
@@ -159,46 +162,93 @@ inline int stride_of(const wasm_ndarray<Real> &arr, prim_type t) {
 }
 
 // ============================================================================
-// Single dispatch: call fn(prim) for one wasm_ndarray element
+// Batch dispatch: call fn(range of primitives) once for n elements
 // ============================================================================
 
+/// One operand of a batched call: its storage, kind and layout. A non-batch
+/// operand has stride 0 and broadcasts its one primitive over the batch.
+template <typename Real> struct prim_batch {
+  const Real *ptr;
+  prim_type type;
+  int stride;
+  int n_verts;
+};
+
+template <typename Real>
+inline auto make_prim_batch(wasm_ndarray<Real> &arr, prim_type t)
+    -> prim_batch<Real> {
+  return {arr.raw_data(), t, is_batch(arr, t) ? stride_of(arr, t) : 0,
+          poly_verts(arr, t)};
+}
+
+template <prim_type Kind, typename Real>
+inline auto as_prim(const Real *ptr, int n_verts) {
+  if constexpr (Kind == prim_type::point)
+    return as_point(ptr);
+  else if constexpr (Kind == prim_type::segment)
+    return as_segment(ptr);
+  else if constexpr (Kind == prim_type::triangle)
+    return as_triangle(ptr);
+  else if constexpr (Kind == prim_type::ray)
+    return as_ray(ptr);
+  else if constexpr (Kind == prim_type::line)
+    return as_line(ptr);
+  else if constexpr (Kind == prim_type::plane)
+    return as_plane(ptr);
+  else if constexpr (Kind == prim_type::aabb)
+    return as_aabb(ptr);
+  else
+    return as_polygon(ptr, n_verts);
+}
+
+template <prim_type Kind, typename Real>
+inline auto make_prim_range(const prim_batch<Real> &b, int n) {
+  auto at = [b](int i) {
+    return as_prim<Kind>(b.ptr + i * b.stride, b.n_verts);
+  };
+  return tf::make_mapped_range(tf::make_sequence_range(n), at);
+}
+
 template <typename Real, typename Fn>
-auto dispatch_single(Fn &&fn, const Real *ptr, prim_type t, int n_verts = 0)
-    -> decltype(fn(as_point(ptr))) {
-  switch (t) {
+auto dispatch_batch(Fn &&fn, const prim_batch<Real> &b, int n)
+    -> decltype(fn(make_prim_range<prim_type::point>(b, n))) {
+  switch (b.type) {
   case prim_type::point:
-    return fn(as_point(ptr));
+    return fn(make_prim_range<prim_type::point>(b, n));
   case prim_type::segment:
-    return fn(as_segment(ptr));
+    return fn(make_prim_range<prim_type::segment>(b, n));
   case prim_type::triangle:
-    return fn(as_triangle(ptr));
+    return fn(make_prim_range<prim_type::triangle>(b, n));
   case prim_type::ray:
-    return fn(as_ray(ptr));
+    return fn(make_prim_range<prim_type::ray>(b, n));
   case prim_type::line:
-    return fn(as_line(ptr));
+    return fn(make_prim_range<prim_type::line>(b, n));
   case prim_type::plane:
-    return fn(as_plane(ptr));
+    return fn(make_prim_range<prim_type::plane>(b, n));
   case prim_type::aabb:
-    return fn(as_aabb(ptr));
+    return fn(make_prim_range<prim_type::aabb>(b, n));
   case prim_type::polygon:
-    return fn(as_polygon(ptr, n_verts));
+    return fn(make_prim_range<prim_type::polygon>(b, n));
+  default:
+    throw std::runtime_error("unknown primitive type");
   }
 }
 
 // ============================================================================
-// Pair dispatch: call fn(primA, primB)
+// Pair batch dispatch: call fn(range_a, range_b) once for n pairs
 // ============================================================================
 
 template <typename Real, typename Fn>
-auto dispatch_pair(Fn &&fn, const Real *a, prim_type ta, const Real *b,
-                   prim_type tb, int verts_a = 0, int verts_b = 0)
-    -> decltype(fn(as_point(a), as_point(b))) {
-  return dispatch_single(
-      [&](auto &&pa) {
-        return dispatch_single(
-            [&](auto &&pb) { return fn(pa, pb); }, b, tb, verts_b);
+auto dispatch_pair_batch(Fn &&fn, const prim_batch<Real> &a,
+                         const prim_batch<Real> &b, int n)
+    -> decltype(fn(make_prim_range<prim_type::point>(a, n),
+                   make_prim_range<prim_type::point>(b, n))) {
+  return dispatch_batch(
+      [&](const auto &ra) {
+        return dispatch_batch([&](const auto &rb) { return fn(ra, rb); }, b,
+                              n);
       },
-      a, ta, verts_a);
+      a, n);
 }
 
 } // namespace ts

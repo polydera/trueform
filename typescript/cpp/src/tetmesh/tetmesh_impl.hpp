@@ -14,6 +14,7 @@
 
 #include "trueform/core/blocked_buffer.hpp"
 #include "trueform/core/buffer.hpp"
+#include "trueform/core/points.hpp"
 #include "trueform/core/policy/frame.hpp"
 #include "trueform/core/return_report.hpp"
 #include "trueform/core/tetrahedra_buffer.hpp"
@@ -62,7 +63,8 @@ struct tet_mesh_report_t {
   int storage_bits, input_bits, frame_bits;
   double deep_sites;
   int deepest, corner_bits_needed;
-  double min_angle, flat, inverted, negative_cells;
+  double min_angle, flat, inverted, negative_cells, sites_welded,
+      sites_outside;
   tet_constraint_census_t census;
 };
 
@@ -76,7 +78,8 @@ struct tet_mesh_t {
 };
 
 /// A tet mesh with its index map: the facet triangles as [K + 1] offsets
-/// beside [N, 3] rows, and the face facets as [F + 1] offsets beside data.
+/// beside [N, 3] rows, the face facets as [F + 1] offsets beside data, and
+/// per given site its point.
 struct tet_mesh_with_index_map_t {
   wasm_ndarray<int> tetrahedra;
   wasm_ndarray<double> points;
@@ -86,6 +89,7 @@ struct tet_mesh_with_index_map_t {
   wasm_ndarray<int> facet_triangles;
   wasm_ndarray<int> face_facet_offsets;
   wasm_ndarray<int> face_facets;
+  wasm_ndarray<int> sites;
 };
 
 inline auto make_tet_mesh_report(const tf::tet_mesh_report &r)
@@ -118,6 +122,8 @@ inline auto make_tet_mesh_report(const tf::tet_mesh_report &r)
           double(r.flat),
           double(r.inverted),
           double(r.negative_cells),
+          double(r.sites_welded),
+          double(r.sites_outside),
           {double(c.segment_rounds),
            double(c.shell_splits),
            double(c.segments_refused),
@@ -179,13 +185,17 @@ inline auto make_tet_mesh_answer(const tf::tet_mesh_report &report)
   return {int(report.status), make_tet_mesh_report(report)};
 }
 
-template <typename Real>
-auto sync_tet_mesh(wasm_mesh<Real> &m, bool split_constraints, double tolerance,
-                   bool has_budget, int site_budget_ratio, bool return_report)
-    -> tet_mesh_t {
+/// The tet mesh of `m`, with `sites`, none or the caller's points, beside
+/// the surface's own.
+template <typename Real, typename... Sites>
+auto sync_tet_mesh_over(wasm_mesh<Real> &m, bool split_constraints,
+                        double tolerance, bool has_budget,
+                        int site_budget_ratio, bool return_report,
+                        const Sites &...sites) -> tet_mesh_t {
   return tet_mesh_call(
       m, split_constraints, tolerance, has_budget, site_budget_ratio,
-      [return_report](const auto &form, const auto &config) -> tet_mesh_t {
+      [return_report, &sites...](const auto &form,
+                                 const auto &config) -> tet_mesh_t {
         const auto emit = [](auto &&result) -> tet_mesh_t {
           auto lanes = make_tet_mesh_lanes(std::move(std::get<0>(result)));
           auto answer = make_tet_mesh_answer(std::get<1>(result));
@@ -193,20 +203,26 @@ auto sync_tet_mesh(wasm_mesh<Real> &m, bool split_constraints, double tolerance,
                   answer.first, answer.second};
         };
         if (return_report)
-          return emit(tf::make_tet_mesh(form, config, tf::return_report));
-        return emit(tf::make_tet_mesh(form, config));
+          return emit(
+              tf::make_tet_mesh(form, sites..., config, tf::return_report));
+        return emit(tf::make_tet_mesh(form, sites..., config));
       });
 }
 
-template <typename Real>
-auto sync_tet_mesh_with_index_map(wasm_mesh<Real> &m, bool split_constraints,
-                                  double tolerance, bool has_budget,
-                                  int site_budget_ratio, bool return_report)
+/// The tet mesh of `m` with its index map, with `sites`, none or the
+/// caller's points, beside the surface's own.
+template <typename Real, typename... Sites>
+auto sync_tet_mesh_with_index_map_over(wasm_mesh<Real> &m,
+                                       bool split_constraints,
+                                       double tolerance, bool has_budget,
+                                       int site_budget_ratio,
+                                       bool return_report,
+                                       const Sites &...sites)
     -> tet_mesh_with_index_map_t {
   return tet_mesh_call(
       m, split_constraints, tolerance, has_budget, site_budget_ratio,
-      [return_report](const auto &form,
-                      const auto &config) -> tet_mesh_with_index_map_t {
+      [return_report, &sites...](
+          const auto &form, const auto &config) -> tet_mesh_with_index_map_t {
         const auto emit = [](auto &&result) -> tet_mesh_with_index_map_t {
           auto lanes = make_tet_mesh_lanes(std::move(std::get<0>(result)));
           auto answer = make_tet_mesh_answer(std::get<1>(result));
@@ -228,13 +244,58 @@ auto sync_tet_mesh_with_index_map(wasm_mesh<Real> &m, bool split_constraints,
                   wasm_ndarray<int>::from_buffer(
                       std::move(map.face_facets.offsets_buffer())),
                   wasm_ndarray<int>::from_buffer(
-                      std::move(map.face_facets.data_buffer()))};
+                      std::move(map.face_facets.data_buffer())),
+                  wasm_ndarray<int>::from_buffer(std::move(map.sites))};
         };
         if (return_report)
-          return emit(tf::make_tet_mesh(form, config, tf::return_report,
+          return emit(tf::make_tet_mesh(form, sites..., config,
+                                        tf::return_report,
                                         tf::return_index_map));
-        return emit(tf::make_tet_mesh(form, config, tf::return_index_map));
+        return emit(
+            tf::make_tet_mesh(form, sites..., config, tf::return_index_map));
       });
+}
+
+template <typename Real>
+auto sync_tet_mesh(wasm_mesh<Real> &m, bool split_constraints, double tolerance,
+                   bool has_budget, int site_budget_ratio, bool return_report)
+    -> tet_mesh_t {
+  return sync_tet_mesh_over<Real>(m, split_constraints, tolerance, has_budget,
+                                  site_budget_ratio, return_report);
+}
+
+template <typename Real>
+auto sync_tet_mesh_with_index_map(wasm_mesh<Real> &m, bool split_constraints,
+                                  double tolerance, bool has_budget,
+                                  int site_budget_ratio, bool return_report)
+    -> tet_mesh_with_index_map_t {
+  return sync_tet_mesh_with_index_map_over<Real>(
+      m, split_constraints, tolerance, has_budget, site_budget_ratio,
+      return_report);
+}
+
+/// `points`, [S, 3] in the mesh's dtype, are read in place as the sites.
+template <typename Real>
+auto sync_tet_mesh_sites(wasm_mesh<Real> &m, wasm_ndarray<Real> &points,
+                         bool split_constraints, double tolerance,
+                         bool has_budget, int site_budget_ratio,
+                         bool return_report) -> tet_mesh_t {
+  return sync_tet_mesh_over<Real>(m, split_constraints, tolerance, has_budget,
+                                  site_budget_ratio, return_report,
+                                  tf::make_points<3>(points.make_range()));
+}
+
+template <typename Real>
+auto sync_tet_mesh_with_index_map_sites(wasm_mesh<Real> &m,
+                                        wasm_ndarray<Real> &points,
+                                        bool split_constraints,
+                                        double tolerance, bool has_budget,
+                                        int site_budget_ratio,
+                                        bool return_report)
+    -> tet_mesh_with_index_map_t {
+  return sync_tet_mesh_with_index_map_over<Real>(
+      m, split_constraints, tolerance, has_budget, site_budget_ratio,
+      return_report, tf::make_points<3>(points.make_range()));
 }
 
 template <typename Real>
@@ -259,6 +320,37 @@ auto async_tet_mesh_with_index_map(wasm_mesh<Real> &m, bool split_constraints,
     return sync_tet_mesh_with_index_map<Real>(
         const_cast<wasm_mesh<Real> &>(a), split_constraints, tolerance, has_budget,
         site_budget_ratio, return_report);
+  });
+}
+
+template <typename Real>
+auto async_tet_mesh_sites(wasm_mesh<Real> &m, wasm_ndarray<Real> &points,
+                          bool split_constraints, double tolerance,
+                          bool has_budget, int site_budget_ratio,
+                          bool return_report) -> promise_t {
+  return promise([a = m, p = points, split_constraints, tolerance, has_budget,
+                  site_budget_ratio, return_report]() -> tet_mesh_t {
+    return sync_tet_mesh_sites<Real>(
+        const_cast<wasm_mesh<Real> &>(a), const_cast<wasm_ndarray<Real> &>(p),
+        split_constraints, tolerance, has_budget, site_budget_ratio,
+        return_report);
+  });
+}
+
+template <typename Real>
+auto async_tet_mesh_with_index_map_sites(wasm_mesh<Real> &m,
+                                         wasm_ndarray<Real> &points,
+                                         bool split_constraints,
+                                         double tolerance, bool has_budget,
+                                         int site_budget_ratio,
+                                         bool return_report) -> promise_t {
+  return promise([a = m, p = points, split_constraints, tolerance, has_budget,
+                  site_budget_ratio,
+                  return_report]() -> tet_mesh_with_index_map_t {
+    return sync_tet_mesh_with_index_map_sites<Real>(
+        const_cast<wasm_mesh<Real> &>(a), const_cast<wasm_ndarray<Real> &>(p),
+        split_constraints, tolerance, has_budget, site_budget_ratio,
+        return_report);
   });
 }
 

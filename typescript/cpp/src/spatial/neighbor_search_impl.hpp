@@ -88,26 +88,46 @@ inline auto point_to_ndarray_real(const PointLike &pt) -> wasm_ndarray<Real> {
 // ============================================================================
 
 template <typename Real, typename FormT>
+inline auto fp_fill(FormT &m, const prim_batch<Real> &b, int count,
+                    Real radius, int *id_dst, Real *pts_dst, Real *dist_dst)
+    -> void {
+  m.with_form([&](const auto &form) {
+    dispatch_batch(
+        [&](const auto &prims) {
+          auto compute = [&](int i) {
+            auto r = tf::neighbor_search(form, prims[i], radius);
+            id_dst[i] = r.element;
+            dist_dst[i] = r.info.metric;
+            auto *p = pts_dst + i * 3;
+            p[0] = r.info.point[0];
+            p[1] = r.info.point[1];
+            p[2] = r.info.point[2];
+          };
+          if (count >= 100)
+            tf::parallel_for_each(tf::make_sequence_range(count), compute);
+          else
+            for (int i = 0; i < count; ++i)
+              compute(i);
+        },
+        b, count);
+  });
+}
+
+template <typename Real, typename FormT>
 inline auto fp_single(FormT &m, const Real *b, prim_type tb, int vb,
                       Real radius) -> neighbor_result_t<Real> {
-  return m.with_form([&](const auto &form) -> neighbor_result_t<Real> {
-    return dispatch_single(
-        [&](const auto &pb) -> neighbor_result_t<Real> {
-          auto r = tf::neighbor_search(form, pb, radius);
-          return {r.element, r.info.metric,
-                  point_to_ndarray_real<Real>(r.info.point)};
-        },
-        b, tb, vb);
-  });
+  tf::buffer<Real> pt;
+  pt.allocate(3);
+  int id;
+  Real dist;
+  fp_fill<Real>(m, {b, tb, 0, vb}, 1, radius, &id, pt.data(), &dist);
+  return {id, dist, wasm_ndarray<Real>::from_buffer(std::move(pt), {3})};
 }
 
 template <typename Real, typename FormT>
 inline auto fp_batch(FormT &m, wasm_ndarray<Real> &b, prim_type tb,
                      Real radius) -> neighbor_batch_result_t<Real> {
-  int vb = poly_verts(b, tb);
-  int sb = stride_of(b, tb);
   int n = batch_count(b, tb);
-  const Real *pb = b.raw_data();
 
   tf::buffer<int> ids;
   ids.allocate(n);
@@ -115,30 +135,8 @@ inline auto fp_batch(FormT &m, wasm_ndarray<Real> &b, prim_type tb,
   pts.allocate(n * 3);
   tf::buffer<Real> dists;
   dists.allocate(n);
-  int *id_dst = ids.data();
-  Real *pts_dst = pts.data();
-  Real *dist_dst = dists.data();
-
-  m.with_form([&](const auto &form) {
-    auto compute = [&](int i) {
-      auto r = dispatch_single(
-          [&](const auto &prim) {
-            return tf::neighbor_search(form, prim, radius);
-          },
-          pb + i * sb, tb, vb);
-      id_dst[i] = r.element;
-      dist_dst[i] = r.info.metric;
-      auto *p = pts_dst + i * 3;
-      p[0] = r.info.point[0];
-      p[1] = r.info.point[1];
-      p[2] = r.info.point[2];
-    };
-    if (n >= 100)
-      tf::parallel_for_each(tf::make_sequence_range(n), compute);
-    else
-      for (int i = 0; i < n; ++i)
-        compute(i);
-  });
+  fp_fill<Real>(m, make_prim_batch(b, tb), n, radius, ids.data(), pts.data(),
+                dists.data());
 
   return {wasm_ndarray<int>::from_buffer(std::move(ids), {n}),
           wasm_ndarray<Real>::from_buffer(std::move(pts), {n, 3}),
@@ -150,49 +148,74 @@ inline auto fp_batch(FormT &m, wasm_ndarray<Real> &b, prim_type tb,
 // ============================================================================
 
 template <typename Real, typename FormT>
+inline auto fp_fill_knn(FormT &m, const prim_batch<Real> &b, int count, int k,
+                        Real radius, int *id_dst, Real *pts_dst,
+                        Real *dist_dst, int *count_dst) -> void {
+  constexpr Real no_radius = std::numeric_limits<Real>::max();
+
+  m.with_form([&](const auto &form) {
+    using result_t = tf::tree_metric_info<int, tf::metric_point<Real, 3>>;
+    dispatch_batch(
+        [&](const auto &prims) {
+          std::vector<result_t> state_buf;
+
+          auto compute = [&, k, radius](int i, std::vector<result_t> &buf) {
+            buf.resize(k);
+            auto knn = (radius < no_radius)
+                           ? tf::make_nearest_neighbors(buf.data(), k, radius)
+                           : tf::make_nearest_neighbors(buf.data(), k);
+            tf::neighbor_search(form, prims[i], knn);
+
+            int found = static_cast<int>(knn.size());
+            count_dst[i] = found;
+            int base = i * k;
+            for (int j = 0; j < found; ++j) {
+              id_dst[base + j] = buf[j].element;
+              dist_dst[base + j] = buf[j].info.metric;
+              pts_dst[(base + j) * 3 + 0] = buf[j].info.point[0];
+              pts_dst[(base + j) * 3 + 1] = buf[j].info.point[1];
+              pts_dst[(base + j) * 3 + 2] = buf[j].info.point[2];
+            }
+          };
+
+          if (count >= 100)
+            tf::parallel_for_each(tf::make_sequence_range(count), compute,
+                                  std::move(state_buf));
+          else {
+            state_buf.resize(k);
+            for (int i = 0; i < count; ++i)
+              compute(i, state_buf);
+          }
+        },
+        b, count);
+  });
+}
+
+template <typename Real, typename FormT>
 inline auto fp_single_knn(FormT &m, const Real *b, prim_type tb, int vb, int k,
                           Real radius) -> neighbor_knn_result_t<Real> {
-  using result_t = tf::tree_metric_info<int, tf::metric_point<Real, 3>>;
-  std::vector<result_t> buf;
-
-  constexpr Real no_radius = std::numeric_limits<Real>::max();
-  int count = 0;
-  m.with_form([&](const auto &form) {
-    buf.resize(k);
-    auto knn = (radius < no_radius)
-                   ? tf::make_nearest_neighbors(buf.data(), k, radius)
-                   : tf::make_nearest_neighbors(buf.data(), k);
-    dispatch_single(
-        [&](const auto &prim) { tf::neighbor_search(form, prim, knn); }, b, tb,
-        vb);
-    count = static_cast<int>(knn.size());
-  });
-
   tf::buffer<int> ids;
-  ids.allocate(count);
+  ids.allocate(k);
   tf::buffer<Real> pts;
-  pts.allocate(count * 3);
+  pts.allocate(k * 3);
   tf::buffer<Real> dists;
-  dists.allocate(count);
-  for (int j = 0; j < count; ++j) {
-    ids.data()[j] = buf[j].element;
-    dists.data()[j] = buf[j].info.metric;
-    pts.data()[j * 3 + 0] = buf[j].info.point[0];
-    pts.data()[j * 3 + 1] = buf[j].info.point[1];
-    pts.data()[j * 3 + 2] = buf[j].info.point[2];
-  }
-  return {wasm_ndarray<int>::from_buffer(std::move(ids), {count}),
-          wasm_ndarray<Real>::from_buffer(std::move(pts), {count, 3}),
-          wasm_ndarray<Real>::from_buffer(std::move(dists), {count})};
+  dists.allocate(k);
+  int found = 0;
+  fp_fill_knn<Real>(m, {b, tb, 0, vb}, 1, k, radius, ids.data(), pts.data(),
+                    dists.data(), &found);
+
+  ids.allocate(found);
+  pts.allocate(found * 3);
+  dists.allocate(found);
+  return {wasm_ndarray<int>::from_buffer(std::move(ids), {found}),
+          wasm_ndarray<Real>::from_buffer(std::move(pts), {found, 3}),
+          wasm_ndarray<Real>::from_buffer(std::move(dists), {found})};
 }
 
 template <typename Real, typename FormT>
 inline auto fp_batch_knn(FormT &m, wasm_ndarray<Real> &b, prim_type tb, int k,
                          Real radius) -> neighbor_knn_batch_result_t<Real> {
   int n = batch_count(b, tb);
-  int sb = stride_of(b, tb);
-  int vb = poly_verts(b, tb);
-  const Real *pb = b.raw_data();
 
   tf::buffer<int> ids;
   ids.allocate(n * k);
@@ -204,48 +227,8 @@ inline auto fp_batch_knn(FormT &m, wasm_ndarray<Real> &b, prim_type tb, int k,
   counts.allocate(n);
   tf::parallel_fill(ids, -1);
 
-  int *id_dst = ids.data();
-  Real *pts_dst = pts.data();
-  Real *dist_dst = dists.data();
-  int *count_dst = counts.data();
-
-  constexpr Real no_radius = std::numeric_limits<Real>::max();
-
-  m.with_form([&](const auto &form) {
-    using result_t = tf::tree_metric_info<int, tf::metric_point<Real, 3>>;
-    std::vector<result_t> state_buf;
-
-    auto compute = [&, pb, sb, tb, vb, k,
-                    radius](int i, std::vector<result_t> &buf) {
-      buf.resize(k);
-      auto knn = (radius < no_radius)
-                     ? tf::make_nearest_neighbors(buf.data(), k, radius)
-                     : tf::make_nearest_neighbors(buf.data(), k);
-      dispatch_single(
-          [&](const auto &prim) { tf::neighbor_search(form, prim, knn); },
-          pb + i * sb, tb, vb);
-
-      int count = static_cast<int>(knn.size());
-      count_dst[i] = count;
-      int base = i * k;
-      for (int j = 0; j < count; ++j) {
-        id_dst[base + j] = buf[j].element;
-        dist_dst[base + j] = buf[j].info.metric;
-        pts_dst[(base + j) * 3 + 0] = buf[j].info.point[0];
-        pts_dst[(base + j) * 3 + 1] = buf[j].info.point[1];
-        pts_dst[(base + j) * 3 + 2] = buf[j].info.point[2];
-      }
-    };
-
-    if (n >= 100)
-      tf::parallel_for_each(tf::make_sequence_range(n), compute,
-                            std::move(state_buf));
-    else {
-      state_buf.resize(k);
-      for (int i = 0; i < n; ++i)
-        compute(i, state_buf);
-    }
-  });
+  fp_fill_knn<Real>(m, make_prim_batch(b, tb), n, k, radius, ids.data(),
+                    pts.data(), dists.data(), counts.data());
 
   return {wasm_ndarray<int>::from_buffer(std::move(ids), {n, k}),
           wasm_ndarray<Real>::from_buffer(std::move(pts), {n, k, 3}),
