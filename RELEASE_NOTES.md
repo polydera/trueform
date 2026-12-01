@@ -1,3 +1,137 @@
+## trueform v0.10.11
+
+Quality refinement of tetrahedral meshes. `tf::tet_mesh_config` gains
+`quality`, the bound on a kept cell's circumradius over its shortest edge:
+where it is positive, `tf::make_tet_mesh` inserts points of its own inside
+the regions it keeps until every cell meets the bound or is counted as
+refused, and the points spend the one `site_budget_ratio` the recovery's
+splits and the drains' points spend. `0`, the default, refines nothing;
+with `quality` and `size_factor` both at zero the refinement is never
+entered and nothing of it is constructed. `surface`, a
+`tf::tet_mesh_surface`, states what the refinement may do to the recovered
+surface: `preserved`, the default, places no point on it and leaves a cell
+whose point would cross it as it is, so the boundary is the unrefined run's
+triangle for triangle; `refinable` splits first the segment or facet a
+point encroaches, and every restoration keeps the subfaces Delaunay in
+their facets. Either way the volume is the unrefined run's, and the cells
+and points are the same at any worker count. `tf::tet_mesh_report` carries
+the rounds' census as `refinement`, whose `refused` counts the cells left
+above the bound.
+
+Sized interiors. `size_factor` asks for an interior sized from the
+surface: the target edge at a point is the surface's own size there, the
+mean length of each vertex's surface edges divided by the factor, plus
+`gradation` times the distance to the surface. `1` asks for the surface's
+own edges, a factor above one for finer cells and one below for coarser;
+`gradation` at `0`, the default, sizes the interior uniformly, and a larger
+value lets the cells grow coarser away from the surface. The sized points
+are proposed and inserted in rounds before any quality round; a sizing runs
+on its own with `quality` at zero, and `0`, the default, states no sizing.
+`restore_between_rounds` restores the Delaunay property after every round
+of the sizing; `false`, the default, leaves the stars the rounds wrote. The
+refinement and the sizing are C++ only in this release.
+
+Sites beside the surface. `tf::make_tet_mesh(polygons, points[, config])`
+takes a `tf::points` range in the surface's coordinate type and space, a
+tagged frame placing them as it places the surface, with every overload of
+the call without sites. The lattice is fitted to the box of both. A site
+inside the solid is a cell corner, a site on an edge of the surface splits
+the edge, and one inside a face splits its cover. A site coinciding with
+another site or a surface vertex welds into the smaller one, and a site in
+no kept cell is no point. `tf::tet_mesh_index_map::sites` is how a site's
+output point is found, `-1` for those, and the report counts them as
+`sites_welded` and `sites_outside`. Python `tf.tet_mesh(mesh, points)` and
+TypeScript `tf.tetMesh(mesh, { points })`, with its async twin, take the
+sites as an `(S, 3)` array in the mesh's dtype, and their index maps and
+reports carry the same rows.
+
+The tet mesher's status reads the surface's openness where a constraint
+refused too. An open input whose recovery also refused a face reported
+`refused`; a hole on the recovered surface, after the welds and the splits,
+is now `open` whether or not the recovery refused, and any other free edge
+leaves a refused run `refused`. A face whose recovered rim encloses no
+area, a sliver whose side the recovery split at its own opposite corner, is
+a line: it holds no facet and its block of `facet_triangles` is empty.
+
+The tet mesher meets hub vertices, large coplanar stacks and folded faces
+without stalling. The face cover finds an edge by one binary search into a
+table of the asked sites' stars, so a cone whose apex holds 20,000 edges
+covers in 53 ms at sixteen workers where it took 1.6 s; the shared facets
+of a stack merge once at the end of a pass rather than by a sorted
+insertion per row; a removal's flip search refuses past a budget of rings
+and the segment takes the split path; a segment lying in a protected
+facet's plane refuses at once instead of splitting to the depth cap; and a
+face that folds over itself is spread inside its own rim. A phase that
+restores its own rows runs the restoration in regions, which restores a
+different, equally Delaunay complex on surfaces the recovery rewrote
+densely, the same at every worker count. The suite meshes two plates whose
+tops stack 125,000 coplanar triangles, a cone whose apex holds 10,000
+edges, a facet of 20,000 triangles with sites on and under it, and
+forty-eight rotated boxes on grids of their own, each with the same cells
+at one worker and at the machine's.
+
+The manifold edge link costs an edge at a hub its lighter end. Building it
+intersected the two ends' face memberships by a merge, so a vertex holding
+many faces paid its whole membership for every edge at it; where a vertex
+of a triangle mesh holds more than 64 faces, the faces at it now walk the
+shorter membership and search the longer, and the link is the same. A
+cone whose apex holds 40,000 edges builds its link in 14 ms where it took
+1.2 s at one worker, and in 1.1 ms where it took 96 ms at sixteen; a mesh
+without such a vertex runs the one loop it always ran.
+
+Decimation reaches its target. A collapse the guards refused at its
+quadric optimum is queued again at the better endpoint and checked only if
+the queue reaches it, and an edge refused there returns, rescored, every
+time a collapse changes its star; a collapse's worst old face is read over
+its whole star, so collapsing the short edge of a sliver is judged with the
+sliver; the parallel partitions grow to their quota across components and
+hold at least 12,000 faces each; and when the cleanup of the partition
+borders leaves the face count above the target, one serial pass over the
+whole mesh meets it. On thingi97805 a decimation to a tenth stopped at 21%
+of the faces and now reaches 10%; on thingi226685, whose small components
+each took a partition, the run at sixteen workers falls from 408 ms to
+156 ms.
+
+The collapse quality floor is measured as twice the inradius over the
+circumradius, in [0, 1], and `min_quality` defaults to 0.47, a
+circumradius of 2.14 inradii, in `tf::simplify_config` and
+`tf::isotropic_remesh_config`, in Python `simplified` and
+`isotropic_remeshed` and in TypeScript `simplified` and
+`isotropicRemeshed`; `decimate`'s default stays `-1`, off. The old
+measure, area over the longest edge squared, agreed with this one at the
+floor but ordered slivers differently below it and admitted faces above it
+that this bound refuses; a floor passed explicitly is now read in the new
+measure, where 0.3 is looser than it was. A collapse is admitted when its
+worst new face reaches the smaller of the floor and the worst old face of
+its star.
+
+Every vertex quadric carries the point term `stabilizer * |x - p|^2`, so a
+collapse on a flat region scores by how far its vertices move and flat
+edges rank by length instead of all scoring zero. The point term orders
+and places; `tf::simplify_config::error_rel` bounds the collapse's quadric
+distance with the two collapsed vertices' point terms removed. A custom
+score reading `tf::remesh::collapse_error_quadric` takes the placement as
+its fifth argument where it took the stabilizer, and the handler calls a
+score that accepts that placement with it.
+
+CSG keeps a wall two solids share face for face. Where two adjacent solids
+share a wall and one carries needle triangles whose edges pierce the
+shared wall less than a lattice unit apart, the arrangement fused the
+near-coincident points and fanned only the face whose records named them,
+so the wall parted and `tf::make_csg_mesh`, `tf::make_boolean` and every
+other read of a `tf::make_csg_graph` graph returned the whole first solid as
+the intersection and an empty difference. Every face of the wall's plane
+whose closure holds the fused point is now cut through it too, and the
+wall stays one wall.
+
+`tf::make_range` over a `std::vector` or a `std::array` yields a range of
+pointers, the array keeping its static size, and every view factory that
+takes a container goes through it, so a vector-backed view walks raw
+pointers where a hardened iterator would not be optimised away. Python and
+TypeScript primitive queries dispatch the primitive kind once per batch
+rather than once per element, a single primitive being a batch of one; in
+TypeScript an invalid primitive kind throws.
+
 ## trueform v0.10.10
 
 The tet mesher's public surface. `tf::make_tet_mesh(polygons)` now returns
