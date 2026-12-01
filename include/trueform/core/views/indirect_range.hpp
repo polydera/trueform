@@ -78,8 +78,10 @@ template <typename Policy> auto make_indirect_range(Policy &&policy) {
 
 template <typename Range0, typename Range1>
 auto make_indirect_range_base(Range0 &&ids, Range1 &&data) {
-  auto begin = tf::iter::make_indirect(ids.begin(), data.begin());
-  auto end = tf::iter::make_indirect(ids.end(), data.begin());
+  auto ids_view = tf::make_range(ids);
+  auto data_view = tf::make_range(data);
+  auto begin = tf::iter::make_indirect(ids_view.begin(), data_view.begin());
+  auto end = tf::iter::make_indirect(ids_view.end(), data_view.begin());
   if constexpr (tf::static_size_v<Range0> == tf::dynamic_size)
     return tf::make_range<tf::static_size_v<Range0>>(begin, end);
   else

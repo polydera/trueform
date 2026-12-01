@@ -32,8 +32,11 @@ namespace tf {
 /// @return A view of tuples containing corresponding elements from all ranges.
 template <typename Range0, typename Range1, typename... Ranges>
 auto zip(Range0 &&r0, Range1 &&r1, Ranges &&...r) {
+  auto v0 = tf::make_range(r0);
+  auto v1 = tf::make_range(r1);
   return tf::make_range(
-      iter::make_zip_iterator(r0.begin(), r1.begin(), r.begin()...),
-      iter::make_zip_iterator(r0.end(), r1.end(), r.end()...));
+      iter::make_zip_iterator(v0.begin(), v1.begin(),
+                              tf::make_range(r).begin()...),
+      iter::make_zip_iterator(v0.end(), v1.end(), tf::make_range(r).end()...));
 }
 } // namespace tf

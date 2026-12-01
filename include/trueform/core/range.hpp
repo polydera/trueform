@@ -13,7 +13,9 @@
 #pragma once
 
 #include "./static_size.hpp"
+#include <array>
 #include <iterator>
+#include <vector>
 
 namespace tf {
 
@@ -242,5 +244,39 @@ template <typename Container> auto make_range(Container &c) {
 template <typename Container> auto make_range(const Container &c) {
   return range<decltype(c.begin()), tf::static_size_v<Container>>(c.begin(),
                                                                   c.end());
+}
+/// @ingroup core_ranges
+/// @brief Create a pointer range from a `std::vector`.
+/// @param v The vector to view.
+/// @return A dynamically-sized `range` over `v.data()`.
+template <typename T, typename Allocator>
+auto make_range(std::vector<T, Allocator> &v) -> range<T *, tf::dynamic_size> {
+  return range<T *, tf::dynamic_size>(v.data(), v.data() + v.size());
+}
+/// @ingroup core_ranges
+/// @brief Create a pointer range from a const `std::vector`.
+/// @param v The vector to view.
+/// @return A dynamically-sized `range` over `v.data()`.
+template <typename T, typename Allocator>
+auto make_range(const std::vector<T, Allocator> &v)
+    -> range<const T *, tf::dynamic_size> {
+  return range<const T *, tf::dynamic_size>(v.data(), v.data() + v.size());
+}
+/// @ingroup core_ranges
+/// @brief Create a pointer range from a `std::array`, keeping its static size.
+/// @param a The array to view.
+/// @return A `range` of static size `N` over `a.data()`.
+template <typename T, std::size_t N>
+auto make_range(std::array<T, N> &a) -> range<T *, N> {
+  return range<T *, N>(a.data());
+}
+/// @ingroup core_ranges
+/// @brief Create a pointer range from a const `std::array`, keeping its static
+/// size.
+/// @param a The array to view.
+/// @return A `range` of static size `N` over `a.data()`.
+template <typename T, std::size_t N>
+auto make_range(const std::array<T, N> &a) -> range<const T *, N> {
+  return range<const T *, N>(a.data());
 }
 } // namespace tf

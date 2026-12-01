@@ -17,8 +17,9 @@
 
 namespace tf::views {
 template <std::size_t Dims, typename Range> auto make_vectors(Range &&r) {
-  auto begin = tf::iter::make_vector_iterator<Dims>(r.begin());
-  auto end = tf::iter::make_vector_iterator<Dims>(r.end());
+  auto r0 = tf::make_range(r);
+  auto begin = tf::iter::make_vector_iterator<Dims>(r0.begin());
+  auto end = tf::iter::make_vector_iterator<Dims>(r0.end());
   return tf::make_range(std::move(begin), std::move(end));
 }
 } // namespace tf::views

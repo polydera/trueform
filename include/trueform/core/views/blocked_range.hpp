@@ -31,8 +31,9 @@ namespace tf {
 /// @note This overload uses a runtime-specified block size.
 template <typename Range>
 auto make_blocked_range(Range &&r, std::size_t block_size) {
-  auto begin = tf::iter::make_blocked_iterator(r.begin(), block_size);
-  auto end = tf::iter::make_blocked_iterator(r.end(), block_size);
+  auto r0 = tf::make_range(r);
+  auto begin = tf::iter::make_blocked_iterator(r0.begin(), block_size);
+  auto end = tf::iter::make_blocked_iterator(r0.end(), block_size);
   return tf::make_range(std::move(begin), std::move(end));
 }
 
@@ -49,8 +50,9 @@ auto make_blocked_range(Range &&r, std::size_t block_size) {
 /// @return A view with @ref tf::static_size set to `BlockSize`.
 template <std::size_t BlockSize, typename Range>
 auto make_blocked_range(Range &&r) {
-  auto begin = tf::iter::make_blocked_iterator<BlockSize>(r.begin());
-  auto end = tf::iter::make_blocked_iterator<BlockSize>(r.end());
+  auto r0 = tf::make_range(r);
+  auto begin = tf::iter::make_blocked_iterator<BlockSize>(r0.begin());
+  auto end = tf::iter::make_blocked_iterator<BlockSize>(r0.end());
   return tf::make_range(std::move(begin), std::move(end));
 }
 

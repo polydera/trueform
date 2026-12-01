@@ -42,8 +42,9 @@ namespace tf {
 /// @see @ref make_range
 /// @see @ref static_size_v
 template <typename Range, typename F> auto make_mapped_range(Range &&r, F &&f) {
-  auto begin = tf::iter::make_mapped(r.begin(), f);
-  auto end = tf::iter::make_mapped(r.end(), static_cast<F &&>(f));
+  auto r0 = tf::make_range(r);
+  auto begin = tf::iter::make_mapped(r0.begin(), f);
+  auto end = tf::iter::make_mapped(r0.end(), static_cast<F &&>(f));
   return tf::make_range<tf::static_size_v<std::decay_t<Range>>>(
       std::move(begin), std::move(end));
 }

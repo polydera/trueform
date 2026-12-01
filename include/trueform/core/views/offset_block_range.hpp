@@ -26,17 +26,19 @@ template <typename Range> struct offset_block_policy {
 
 template <typename Range0, typename Range1>
 auto make_offset_block_begin(Range0 &&offsets, Range1 &&data) {
+  auto offsets_view = tf::make_range(offsets);
   auto data_view = tf::make_range(data);
   return tf::iter::make_iter_mapped(
-      offsets.begin(),
+      offsets_view.begin(),
       views::offset_block_policy<decltype(data_view)>{data_view});
 }
 
 template <typename Range0, typename Range1>
 auto make_offset_block_end(Range0 &&offsets, Range1 &&data) {
+  auto offsets_view = tf::make_range(offsets);
   auto data_view = tf::make_range(data);
   return tf::iter::make_iter_mapped(
-      offsets.size() ? std::prev(offsets.end()) : offsets.end(),
+      offsets_view.size() ? std::prev(offsets_view.end()) : offsets_view.end(),
       views::offset_block_policy<decltype(data_view)>{data_view});
 }
 } // namespace views
