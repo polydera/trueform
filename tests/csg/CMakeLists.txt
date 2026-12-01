@@ -8,6 +8,7 @@ add_executable(trueform_csg_tests
   test_csg_sheets.cpp
   test_csg_refusal_recovery.cpp
   test_csg_boundary_law.cpp
+  test_csg_carve_stack.cpp
   test_census_wave.cpp
   test_csg_attached_flap.cpp
   test_csg_bundle_containment.cpp
