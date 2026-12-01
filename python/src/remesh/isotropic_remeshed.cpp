@@ -37,7 +37,7 @@ auto register_isotropic_remeshed(nanobind::module_ &m) -> void {
             feature_angle, feature_weight, regions);
       },
       arg("mesh"), arg("target_length"), arg("iterations") = 3,
-      arg("relaxation_iters") = 3, arg("min_quality") = 0.3f,
+      arg("relaxation_iters") = 3, arg("min_quality") = 0.47f,
       arg("lambda_") = 0.5f, arg("preserve_boundary") = true,
       arg("use_quadric") = false, arg("parallel") = true,
       arg("feature_angle") = -1.0, arg("feature_weight") = 100.f,
@@ -57,7 +57,7 @@ auto register_isotropic_remeshed(nanobind::module_ &m) -> void {
             feature_angle, feature_weight, regions);
       },
       arg("mesh"), arg("target_length"), arg("iterations") = 3,
-      arg("relaxation_iters") = 3, arg("min_quality") = 0.3,
+      arg("relaxation_iters") = 3, arg("min_quality") = 0.47,
       arg("lambda_") = 0.5, arg("preserve_boundary") = true,
       arg("use_quadric") = false, arg("parallel") = true,
       arg("feature_angle") = -1.0, arg("feature_weight") = 100.0,
@@ -77,7 +77,7 @@ auto register_isotropic_remeshed(nanobind::module_ &m) -> void {
             feature_angle, feature_weight, regions);
       },
       arg("mesh"), arg("target_length"), arg("iterations") = 3,
-      arg("relaxation_iters") = 3, arg("min_quality") = 0.3f,
+      arg("relaxation_iters") = 3, arg("min_quality") = 0.47f,
       arg("lambda_") = 0.5f, arg("preserve_boundary") = true,
       arg("use_quadric") = false, arg("parallel") = true,
       arg("feature_angle") = -1.0, arg("feature_weight") = 100.f,
@@ -97,7 +97,7 @@ auto register_isotropic_remeshed(nanobind::module_ &m) -> void {
             feature_angle, feature_weight, regions);
       },
       arg("mesh"), arg("target_length"), arg("iterations") = 3,
-      arg("relaxation_iters") = 3, arg("min_quality") = 0.3,
+      arg("relaxation_iters") = 3, arg("min_quality") = 0.47,
       arg("lambda_") = 0.5, arg("preserve_boundary") = true,
       arg("use_quadric") = false, arg("parallel") = true,
       arg("feature_angle") = -1.0, arg("feature_weight") = 100.0,

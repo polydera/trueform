@@ -21,7 +21,7 @@ def isotropic_remeshed(
     *,
     iterations: int = 3,
     relaxation_iters: int = 3,
-    min_quality: float = 0.3,
+    min_quality: float = 0.47,
     lambda_: float = 0.5,
     preserve_boundary: bool = True,
     use_quadric: bool = False,
@@ -51,9 +51,10 @@ def isotropic_remeshed(
         Number of tangential relaxation iterations per outer iteration.
         Default is 3.
     min_quality : float, optional
-        Worst triangle quality allowed after a collapse, in [0, 1] (1 =
-        equilateral). Negative disables, 0 never worsens the worst surrounding
-        triangle, >0 is a quality floor. Default is 0.3.
+        Worst triangle quality allowed after a collapse: twice the inradius over
+        the circumradius, in [0, 1] (1 = equilateral, 0.47 = a circumradius of
+        2.14 inradii). Negative disables, 0 never worsens the worst face of the
+        star, >0 is a quality floor. Default is 0.47.
     lambda_ : float, optional
         Damping factor for tangential relaxation in (0, 1]. Default is 0.5.
     preserve_boundary : bool, optional

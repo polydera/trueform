@@ -21,6 +21,8 @@
 #include <nanobind/stl/optional.h>
 #include <optional>
 #include <trueform/core/buffer.hpp>
+#include <trueform/core/points.hpp>
+#include <trueform/core/range.hpp>
 #include <trueform/core/policy/frame.hpp>
 #include <trueform/core/return_report.hpp>
 #include <trueform/reindex/return_index_map.hpp>
@@ -99,12 +101,14 @@ inline auto make_tet_mesh_report_dict(const tf::tet_mesh_report &report)
   out["flat"] = report.flat;
   out["inverted"] = report.inverted;
   out["negative_cells"] = report.negative_cells;
+  out["sites_welded"] = report.sites_welded;
+  out["sites_outside"] = report.sites_outside;
   out["census"] = census;
   return out;
 }
 
 /// A tet mesh index map's lanes: the facet triangles as (offsets, (N, 3)
-/// rows) and the face facets as (offsets, data).
+/// rows), the face facets as (offsets, data), and the sites' points.
 template <typename Index>
 auto make_tet_mesh_index_map_tuple(tf::tet_mesh_index_map<Index> &&map) {
   const auto &rows = map.facet_triangles.data_buffer();
@@ -118,22 +122,27 @@ auto make_tet_mesh_index_map_tuple(tf::tet_mesh_index_map<Index> &&map) {
   return nanobind::make_tuple(
       make_numpy_array(std::move(map.facet_triangles.offsets_buffer())),
       make_numpy_array(std::move(flat), {n_rows, 3}), face_facets.first,
-      face_facets.second);
+      face_facets.second, make_numpy_array(std::move(map.sites)));
 }
 
 /// tf::make_tet_mesh over a triangle mesh: its crossings split, or without `split_constraints`
-/// taken as given, its planes pooled under `tolerance`. The form carries the
+/// taken as given, its planes pooled under `tolerance`, with `points`, when
+/// given, sites of the mesh beside the surface's own. The form carries the
 /// mesh's face membership, manifold edge link and transformation, built and
-/// cached where missing; the entrance reads no tree, so none is built.
-/// Returns (tetrahedra, points, status) in double, the report in the
+/// cached where missing; the entrance reads no tree, so none is built. The
+/// sites are read in place, the transformation placing them as it places the
+/// mesh. Returns (tetrahedra, points, status) in double, the report in the
 /// status's place when `return_report` asks for it, then the index map's
 /// lanes when `return_index_map` asks for them.
 template <typename Index, typename RealT>
-auto tet_mesh_impl(mesh_wrapper<Index, RealT, 3, 3> &mesh, bool split_constraints,
-                   double tolerance,
-                   std::optional<std::size_t> site_budget_ratio,
-                   bool return_report, bool return_index_map)
-    -> nanobind::tuple {
+auto tet_mesh_impl(
+    mesh_wrapper<Index, RealT, 3, 3> &mesh,
+    std::optional<nanobind::ndarray<nanobind::numpy, const RealT,
+                                    nanobind::shape<-1, 3>, nanobind::c_contig>>
+        points,
+    bool split_constraints, double tolerance,
+    std::optional<std::size_t> site_budget_ratio, bool return_report,
+    bool return_index_map) -> nanobind::tuple {
   tf::tet_mesh_config config{split_constraints, tolerance};
   if (site_budget_ratio)
     config.site_budget_ratio = *site_budget_ratio;
@@ -143,7 +152,7 @@ auto tet_mesh_impl(mesh_wrapper<Index, RealT, 3, 3> &mesh, bool split_constraint
     mesh.commit_face_membership(std::move(*membership));
   if (link)
     mesh.commit_manifold_edge_link(std::move(*link));
-  const auto form = mesh.make_primitive_range() |
+  const auto tagged = mesh.make_primitive_range() |
                     tf::tag(mesh.face_membership()) |
                     tf::tag(mesh.manifold_edge_link()) |
                     tf::tag(form_transformation(mesh));
@@ -156,22 +165,30 @@ auto tet_mesh_impl(mesh_wrapper<Index, RealT, 3, 3> &mesh, bool split_constraint
     return nanobind::make_tuple(head[0], head[1], head[2],
                                 make_tet_mesh_index_map_tuple(std::move(map)));
   };
-  if (return_report) {
-    if (return_index_map) {
-      auto [tets, report, map] = tf::make_tet_mesh(
-          form, config, tf::return_report, tf::return_index_map);
-      return with_map(lanes(tets, make_tet_mesh_report_dict(report)), map);
+  const auto run = [&tagged, &config, &lanes, &with_map, return_report,
+                    return_index_map](const auto &...sites) -> nanobind::tuple {
+    if (return_report) {
+      if (return_index_map) {
+        auto [tets, report, map] = tf::make_tet_mesh(
+            tagged, sites..., config, tf::return_report, tf::return_index_map);
+        return with_map(lanes(tets, make_tet_mesh_report_dict(report)), map);
+      }
+      auto [tets, report] =
+          tf::make_tet_mesh(tagged, sites..., config, tf::return_report);
+      return lanes(tets, make_tet_mesh_report_dict(report));
     }
-    auto [tets, report] = tf::make_tet_mesh(form, config, tf::return_report);
-    return lanes(tets, make_tet_mesh_report_dict(report));
-  }
-  if (return_index_map) {
-    auto [tets, status, map] =
-        tf::make_tet_mesh(form, config, tf::return_index_map);
-    return with_map(lanes(tets, nanobind::int_(int(status))), map);
-  }
-  auto [tets, status] = tf::make_tet_mesh(form, config);
-  return lanes(tets, nanobind::int_(int(status)));
+    if (return_index_map) {
+      auto [tets, status, map] =
+          tf::make_tet_mesh(tagged, sites..., config, tf::return_index_map);
+      return with_map(lanes(tets, nanobind::int_(int(status))), map);
+    }
+    auto [tets, status] = tf::make_tet_mesh(tagged, sites..., config);
+    return lanes(tets, nanobind::int_(int(status)));
+  };
+  if (points)
+    return run(tf::make_points<3>(
+        tf::make_range(points->data(), points->shape(0) * 3)));
+  return run();
 }
 
 } // namespace tf::py

@@ -28,6 +28,8 @@
 #include <trueform/core/ray_cast.hpp>
 #include <trueform/core/ray_config.hpp>
 #include <trueform/core/views/sequence_range.hpp>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -79,34 +81,31 @@ auto register_prim_prim_ops_impl(nanobind::module_ &m, const char *suffix)
   m.def(
       name("distance_pp_").c_str(),
       [](const PW &a, const PW &b) -> nb::object {
-        if (!a.is_batch() && !b.is_batch()) {
-          auto d = dispatch_pair(
-              [](const auto &pa, const auto &pb) -> RealT {
-                return static_cast<RealT>(tf::distance(pa, pb));
-              },
-              a, b);
-          return nb::cast(d);
+        bool batch = a.is_batch() || b.is_batch();
+        int n = batch_count_pair(a, b);
+        RealT one;
+        tf::buffer<RealT> out;
+        auto *dst = &one;
+        if (batch) {
+          out.allocate(n);
+          dst = out.data();
         }
 
-        int n = batch_count_pair(a, b);
-        tf::buffer<RealT> out;
-        out.allocate(n);
-        auto *dst = out.data();
+        dispatch_pair_batch(
+            [&](const auto &ra, const auto &rb) {
+              auto compute = [&](int i) {
+                dst[i] = static_cast<RealT>(tf::distance(ra[i], rb[i]));
+              };
+              if (n >= 5000)
+                tf::parallel_for_each(tf::make_sequence_range(n), compute);
+              else
+                for (int i = 0; i < n; ++i)
+                  compute(i);
+            },
+            a, b, n);
 
-        auto compute = [&](int i) {
-          dst[i] = static_cast<RealT>(dispatch_pair_at(
-              [](const auto &pa, const auto &pb) -> RealT {
-                return static_cast<RealT>(tf::distance(pa, pb));
-              },
-              a, i, b, i));
-        };
-
-        if (n >= 5000)
-          tf::parallel_for_each(tf::make_sequence_range(n), compute);
-        else
-          for (int i = 0; i < n; ++i)
-            compute(i);
-
+        if (!batch)
+          return nb::cast(one);
         return nb::cast(make_numpy_array<nb::shape<-1>>(
             std::move(out), {static_cast<size_t>(n)}));
       },
@@ -116,34 +115,31 @@ auto register_prim_prim_ops_impl(nanobind::module_ &m, const char *suffix)
   m.def(
       name("distance2_pp_").c_str(),
       [](const PW &a, const PW &b) -> nb::object {
-        if (!a.is_batch() && !b.is_batch()) {
-          auto d = dispatch_pair(
-              [](const auto &pa, const auto &pb) -> RealT {
-                return static_cast<RealT>(tf::distance2(pa, pb));
-              },
-              a, b);
-          return nb::cast(d);
+        bool batch = a.is_batch() || b.is_batch();
+        int n = batch_count_pair(a, b);
+        RealT one;
+        tf::buffer<RealT> out;
+        auto *dst = &one;
+        if (batch) {
+          out.allocate(n);
+          dst = out.data();
         }
 
-        int n = batch_count_pair(a, b);
-        tf::buffer<RealT> out;
-        out.allocate(n);
-        auto *dst = out.data();
+        dispatch_pair_batch(
+            [&](const auto &ra, const auto &rb) {
+              auto compute = [&](int i) {
+                dst[i] = static_cast<RealT>(tf::distance2(ra[i], rb[i]));
+              };
+              if (n >= 5000)
+                tf::parallel_for_each(tf::make_sequence_range(n), compute);
+              else
+                for (int i = 0; i < n; ++i)
+                  compute(i);
+            },
+            a, b, n);
 
-        auto compute = [&](int i) {
-          dst[i] = static_cast<RealT>(dispatch_pair_at(
-              [](const auto &pa, const auto &pb) -> RealT {
-                return static_cast<RealT>(tf::distance2(pa, pb));
-              },
-              a, i, b, i));
-        };
-
-        if (n >= 5000)
-          tf::parallel_for_each(tf::make_sequence_range(n), compute);
-        else
-          for (int i = 0; i < n; ++i)
-            compute(i);
-
+        if (!batch)
+          return nb::cast(one);
         return nb::cast(make_numpy_array<nb::shape<-1>>(
             std::move(out), {static_cast<size_t>(n)}));
       },
@@ -153,36 +149,32 @@ auto register_prim_prim_ops_impl(nanobind::module_ &m, const char *suffix)
   m.def(
       name("intersects_pp_").c_str(),
       [](const PW &a, const PW &b) -> nb::object {
-        if (!a.is_batch() && !b.is_batch()) {
-          auto hit = dispatch_pair(
-              [](const auto &pa, const auto &pb) -> bool {
-                return tf::intersects(pa, pb);
-              },
-              a, b);
-          return nb::cast(hit);
+        bool batch = a.is_batch() || b.is_batch();
+        int n = batch_count_pair(a, b);
+        std::int8_t one;
+        tf::buffer<std::int8_t> out;
+        auto *dst = &one;
+        if (batch) {
+          out.allocate(n);
+          dst = out.data();
         }
 
-        int n = batch_count_pair(a, b);
-        tf::buffer<std::int8_t> out;
-        out.allocate(n);
-        auto *dst = out.data();
+        dispatch_pair_batch(
+            [&](const auto &ra, const auto &rb) {
+              auto compute = [&](int i) {
+                dst[i] = tf::intersects(ra[i], rb[i]) ? std::int8_t{1}
+                                                      : std::int8_t{0};
+              };
+              if (n >= 1000)
+                tf::parallel_for_each(tf::make_sequence_range(n), compute);
+              else
+                for (int i = 0; i < n; ++i)
+                  compute(i);
+            },
+            a, b, n);
 
-        auto compute = [&](int i) {
-          dst[i] = dispatch_pair_at(
-                       [](const auto &pa, const auto &pb) -> bool {
-                         return tf::intersects(pa, pb);
-                       },
-                       a, i, b, i)
-                       ? std::int8_t{1}
-                       : std::int8_t{0};
-        };
-
-        if (n >= 1000)
-          tf::parallel_for_each(tf::make_sequence_range(n), compute);
-        else
-          for (int i = 0; i < n; ++i)
-            compute(i);
-
+        if (!batch)
+          return nb::cast(one != 0);
         return nb::cast(make_numpy_array<nb::shape<-1>>(
             std::move(out), {static_cast<size_t>(n)}));
       },
@@ -190,7 +182,7 @@ auto register_prim_prim_ops_impl(nanobind::module_ &m, const char *suffix)
 
   // ==== ray_cast ====
   // config: optional pair of ndarrays (min_ts, max_ts). Python expands
-  // scalar tuples and None to arrays before calling.
+  // scalar tuples and None to arrays before calling a batch.
   using RayConfigArrays = std::pair<
       nb::ndarray<nb::numpy, RealT, nb::ndim<1>, nb::c_contig>,
       nb::ndarray<nb::numpy, RealT, nb::ndim<1>, nb::c_contig>>;
@@ -198,57 +190,48 @@ auto register_prim_prim_ops_impl(nanobind::module_ &m, const char *suffix)
       name("ray_cast_pp_").c_str(),
       [](const PW &ray_pw, const PW &target,
          std::optional<RayConfigArrays> opt_config) -> nb::object {
-        if (!ray_pw.is_batch() && !target.is_batch()) {
-          // Single ray: config arrays have length 1 or absent
-          auto config = tf::ray_config<RealT>{};
-          if (opt_config)
-            config = {opt_config->first.data()[0],
-                      opt_config->second.data()[0]};
-          auto ray = make_ray(ray_pw);
-          auto result = dispatch_single(
-              [&](const auto &t) { return tf::ray_cast(ray, t, config); },
-              target);
-          if (result)
-            return nb::cast(static_cast<RealT>(result.t));
-          return nb::none();
+        bool batch = ray_pw.is_batch() || target.is_batch();
+        int n = batch_count_pair(ray_pw, target);
+
+        auto config = tf::ray_config<RealT>{};
+        const RealT *min_ts = &config.min_t;
+        const RealT *max_ts = &config.max_t;
+        if (opt_config) {
+          min_ts = opt_config->first.data();
+          max_ts = opt_config->second.data();
         }
 
-        // Batch: Python always provides config arrays
-        const RealT *min_ts = opt_config->first.data();
-        const RealT *max_ts = opt_config->second.data();
-
-        bool br = ray_pw.is_batch();
-        bool bt = target.is_batch();
-        int n = br ? ray_pw.count() : target.count();
-        if (br && bt && ray_pw.count() != target.count())
-          throw std::runtime_error("batch size mismatch");
-
+        RealT one;
         tf::buffer<RealT> ts;
-        ts.allocate(n);
-        auto *t_dst = ts.data();
-        auto compute = [&](int i) {
-          auto ray_ptr = ray_pw.element_ptr(i);
-          auto pts =
-              tf::make_points<Dims>(tf::make_range(ray_ptr, 2 * Dims));
-          auto ray = tf::make_ray_like(pts[0], pts[1].as_vector_view());
-
-          dispatch_at(
-              [&](const auto &t_view) {
+        auto *t_dst = &one;
+        if (batch) {
+          ts.allocate(n);
+          t_dst = ts.data();
+        }
+        auto rays = make_prim_range<prim_type::ray>(ray_pw, n);
+        dispatch_batch(
+            [&](const auto &targets) {
+              auto compute = [&](int i) {
                 auto r = tf::ray_cast(
-                    ray, t_view,
-                    tf::ray_config<RealT>{min_ts[i], max_ts[i]});
+                    rays[i], targets[i],
+                    tf::ray_config<RealT>{min_ts[batch ? i : 0],
+                                          max_ts[batch ? i : 0]});
                 t_dst[i] = r ? static_cast<RealT>(r.t)
                              : std::numeric_limits<RealT>::quiet_NaN();
-              },
-              target, i);
-        };
+              };
+              if (n >= 1000)
+                tf::parallel_for_each(tf::make_sequence_range(n), compute);
+              else
+                for (int i = 0; i < n; ++i)
+                  compute(i);
+            },
+            target, n);
 
-        if (n >= 1000)
-          tf::parallel_for_each(tf::make_sequence_range(n), compute);
-        else
-          for (int i = 0; i < n; ++i)
-            compute(i);
-
+        if (!batch) {
+          if (std::isnan(one))
+            return nb::none();
+          return nb::cast(one);
+        }
         return nb::cast(make_numpy_array<nb::shape<-1>>(
             std::move(ts), {static_cast<size_t>(n)}));
       },
@@ -259,28 +242,7 @@ auto register_prim_prim_ops_impl(nanobind::module_ &m, const char *suffix)
   m.def(
       name("closest_point_pair_pp_").c_str(),
       [](const PW &a, const PW &b) -> nb::object {
-        if (!a.is_batch() && !b.is_batch()) {
-          auto r = dispatch_pair(
-              [](const auto &pa,
-                 const auto &pb) -> tf::metric_point_pair<RealT, Dims> {
-                return tf::closest_metric_point_pair(pa, pb);
-              },
-              a, b);
-
-          auto *pt0_data = tf::allocate<RealT>(Dims);
-          auto *pt1_data = tf::allocate<RealT>(Dims);
-          for (std::size_t j = 0; j < Dims; ++j) {
-            pt0_data[j] = r.first[j];
-            pt1_data[j] = r.second[j];
-          }
-          auto pt0_arr =
-              make_numpy_array<nb::shape<Dims>>(pt0_data, {Dims});
-          auto pt1_arr =
-              make_numpy_array<nb::shape<Dims>>(pt1_data, {Dims});
-          return nb::make_tuple(static_cast<RealT>(r.metric), pt0_arr,
-                                pt1_arr);
-        }
-
+        bool batch = a.is_batch() || b.is_batch();
         int n = batch_count_pair(a, b);
         tf::buffer<RealT> dists;
         tf::buffer<RealT> pts0;
@@ -292,27 +254,38 @@ auto register_prim_prim_ops_impl(nanobind::module_ &m, const char *suffix)
         auto *p0_dst = pts0.data();
         auto *p1_dst = pts1.data();
 
-        auto compute = [&](int i) {
-          auto r = dispatch_pair_at(
-              [](const auto &pa,
-                 const auto &pb) -> tf::metric_point_pair<RealT, Dims> {
-                return tf::closest_metric_point_pair(pa, pb);
-              },
-              a, i, b, i);
-          d_dst[i] = static_cast<RealT>(r.metric);
-          auto *p0 = p0_dst + static_cast<std::size_t>(i) * Dims;
-          auto *p1 = p1_dst + static_cast<std::size_t>(i) * Dims;
-          for (std::size_t j = 0; j < Dims; ++j) {
-            p0[j] = r.first[j];
-            p1[j] = r.second[j];
-          }
-        };
+        dispatch_pair_batch(
+            [&](const auto &ra, const auto &rb) {
+              auto compute = [&](int i) {
+                tf::metric_point_pair<RealT, Dims> r =
+                    tf::closest_metric_point_pair(ra[i], rb[i]);
+                d_dst[i] = static_cast<RealT>(r.metric);
+                auto *p0 = p0_dst + static_cast<std::size_t>(i) * Dims;
+                auto *p1 = p1_dst + static_cast<std::size_t>(i) * Dims;
+                for (std::size_t j = 0; j < Dims; ++j) {
+                  p0[j] = r.first[j];
+                  p1[j] = r.second[j];
+                }
+              };
+              if (n >= 1000)
+                tf::parallel_for_each(tf::make_sequence_range(n), compute);
+              else
+                for (int i = 0; i < n; ++i)
+                  compute(i);
+            },
+            a, b, n);
 
-        if (n >= 1000)
-          tf::parallel_for_each(tf::make_sequence_range(n), compute);
-        else
-          for (int i = 0; i < n; ++i)
-            compute(i);
+        if (!batch) {
+          auto *pt0_data = tf::allocate<RealT>(Dims);
+          auto *pt1_data = tf::allocate<RealT>(Dims);
+          std::copy(p0_dst, p0_dst + Dims, pt0_data);
+          std::copy(p1_dst, p1_dst + Dims, pt1_data);
+          auto pt0_arr =
+              make_numpy_array<nb::shape<Dims>>(pt0_data, {Dims});
+          auto pt1_arr =
+              make_numpy_array<nb::shape<Dims>>(pt1_data, {Dims});
+          return nb::make_tuple(d_dst[0], pt0_arr, pt1_arr);
+        }
 
         auto d_arr = make_numpy_array<nb::shape<-1>>(
             std::move(dists), {static_cast<size_t>(n)});

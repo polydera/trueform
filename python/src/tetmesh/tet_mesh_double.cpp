@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
 #include <optional>
 
@@ -28,26 +29,30 @@ auto register_tet_mesh_double(nanobind::module_ &m) -> void {
       "tet_mesh_int3double3d",
       [](mesh_wrapper<int, double, 3, 3> &mesh, bool split_constraints, double tolerance,
          std::optional<std::size_t> site_budget_ratio, bool return_report,
-         bool return_index_map) {
-        return tet_mesh_impl<int, double>(mesh, split_constraints, tolerance,
+         bool return_index_map,
+         std::optional<ndarray<numpy, const double, shape<-1, 3>, c_contig>>
+             points) {
+        return tet_mesh_impl<int, double>(mesh, points, split_constraints, tolerance,
                                           site_budget_ratio, return_report,
                                           return_index_map);
       },
       arg("mesh"), arg("split_constraints"), arg("tolerance"),
       arg("site_budget_ratio").none(), arg("return_report"),
-      arg("return_index_map"));
+      arg("return_index_map"), arg("points").none());
   m.def(
       "tet_mesh_int643double3d",
       [](mesh_wrapper<int64_t, double, 3, 3> &mesh, bool split_constraints, double tolerance,
          std::optional<std::size_t> site_budget_ratio, bool return_report,
-         bool return_index_map) {
-        return tet_mesh_impl<int64_t, double>(mesh, split_constraints, tolerance,
+         bool return_index_map,
+         std::optional<ndarray<numpy, const double, shape<-1, 3>, c_contig>>
+             points) {
+        return tet_mesh_impl<int64_t, double>(mesh, points, split_constraints, tolerance,
                                           site_budget_ratio, return_report,
                                           return_index_map);
       },
       arg("mesh"), arg("split_constraints"), arg("tolerance"),
       arg("site_budget_ratio").none(), arg("return_report"),
-      arg("return_index_map"));
+      arg("return_index_map"), arg("points").none());
 }
 
 } // namespace tf::py

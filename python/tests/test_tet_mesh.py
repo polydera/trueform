@@ -162,3 +162,62 @@ def test_tet_mesh_report_is_a_request():
         tf.Mesh(faces, points), return_report=True, return_index_map=True)
     assert isinstance(both, tf.TetMeshReport)
     assert len(imap.face_facets) == len(faces)
+
+
+def unit_cube(index_dtype, real_dtype):
+    return tf.make_box_mesh(1.0, 1.0, 1.0, dtype=real_dtype,
+                            index_dtype=index_dtype)
+
+
+@pytest.mark.parametrize("index_dtype", INDEX_DTYPES)
+@pytest.mark.parametrize("real_dtype", REAL_DTYPES)
+def test_tet_mesh_sites_are_points_at_their_index(index_dtype, real_dtype):
+    """Interior sites follow the surface's points in their order, at their
+    coordinates, and the cube holds more cells than without them."""
+    faces, points = unit_cube(index_dtype, real_dtype)
+    axis = np.array([-0.25, 0.0, 0.25])
+    sites = np.stack(np.meshgrid(axis, axis, axis, indexing="ij"),
+                     axis=-1).reshape(-1, 3).astype(real_dtype)
+    plain, _, _ = tf.tet_mesh(tf.Mesh(faces, points))
+    tets, out, report, imap = tf.tet_mesh(
+        tf.Mesh(faces, points), sites, return_report=True,
+        return_index_map=True)
+    assert report.status == tf.TetMeshStatus.MESHED
+    assert report.sites_welded == 0 and report.sites_outside == 0
+    assert len(out) == len(points) + len(sites)
+    assert (imap.sites >= 0).all()
+    assert np.abs(out[imap.sites] - sites).max() < 1e-6
+    assert len(tets) > len(plain)
+    assert abs(volume(tets, out) - 1.0) < 1e-9
+
+
+def test_tet_mesh_sites_split_an_edge_and_a_face():
+    """A site on an edge and one inside a face are corners of the boundary
+    triangles covering them."""
+    faces, points = unit_cube(np.int32, np.float32)
+    sites = np.array([[0.0, -0.5, -0.5], [0.125, 0.25, 0.5]], dtype=np.float32)
+    tets, out, status, imap = tf.tet_mesh(
+        tf.Mesh(faces, points), points=sites, return_index_map=True)
+    assert status == tf.TetMeshStatus.MESHED
+    assert (imap.sites >= 0).all()
+    assert np.abs(out[imap.sites] - sites).max() < 1e-6
+    assert (imap.facet_triangles == imap.sites[0]).any()
+    assert (imap.facet_triangles == imap.sites[1]).any()
+
+
+def test_tet_mesh_sites_welded_and_outside_are_counted():
+    faces, points = unit_cube(np.int32, np.float64)
+    sites = np.array([[0.5, 0.5, 0.5], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0],
+                      [0.75, 0.0, 0.0]])
+    _, out, report, imap = tf.tet_mesh(
+        tf.Mesh(faces, points), sites, return_report=True,
+        return_index_map=True)
+    assert report.status == tf.TetMeshStatus.MESHED
+    assert report.sites_welded == 2 and report.sites_outside == 1
+    assert len(out) == len(points) + 1
+    assert list(imap.sites[[0, 2, 3]]) == [-1, -1, -1]
+    assert np.abs(out[imap.sites[1]]).max() < 1e-12
+    with pytest.raises(TypeError):
+        tf.tet_mesh(tf.Mesh(faces, points), sites.astype(np.float32))
+    with pytest.raises(ValueError):
+        tf.tet_mesh(tf.Mesh(faces, points), sites[:, :2].copy())

@@ -163,6 +163,7 @@ for f in library:
 # reason.
 VECTOR_OK = {
     "include/trueform/core/memory.hpp": "states the alias",
+    "include/trueform/core/range.hpp": "views the caller's vector",
     "include/trueform/core/allocate.hpp": "any allocator binds",
     "include/trueform/core/reallocate.hpp": "any allocator binds",
     "include/trueform/core/algorithm/generate_offset_blocks.hpp":

@@ -40,14 +40,17 @@ def decimated(
     target_proportion : float
         Target face count as a fraction of the original (0.0 to 1.0).
     min_quality : float, optional
-        Worst triangle quality allowed after a collapse, in [0, 1] (1 =
-        equilateral, ->0 = sliver). Negative disables the check (default), 0
-        never worsens the worst surrounding triangle, >0 is a quality floor.
-        Default is -1.0.
+        Worst triangle quality allowed after a collapse: twice the inradius over
+        the circumradius, in [0, 1] (1 = equilateral, 0.47 = a circumradius of
+        2.14 inradii). Negative disables the check (default), 0 never worsens
+        the worst face of the star, >0 is a quality floor. Default is -1.0.
     preserve_boundary : bool, optional
         If True, boundary edges are never collapsed. Default is True.
     stabilizer : float, optional
-        Tikhonov stabilizer for quadric solve. Default is 1e-3.
+        Weight of the point term every vertex quadric carries: a collapse
+        also pays it times the squared distance its vertices move, so
+        collapses on a flat region rank by how far they move the vertices.
+        Default is 1e-3.
     parallel : bool, optional
         If True, use parallel partitioned collapse. Default is True.
     feature_angle : float, optional

@@ -63,6 +63,8 @@ class TetMeshReport:
     flat: int
     inverted: int
     negative_cells: int
+    sites_welded: int
+    sites_outside: int
     census: dict
 
 
@@ -80,14 +82,20 @@ class TetMeshIndexMap:
     face_facets : OffsetBlockedArray
         Per input face, the facets it lies in, ascending; one unless a
         crossing cut the face.
+    sites : np.ndarray
+        Per given site, its row of the tet mesh's points, -1 where it
+        welded into another point or stands in no kept cell; empty when no
+        site was given.
     """
     facet_offsets: np.ndarray
     facet_triangles: np.ndarray
     face_facets: OffsetBlockedArray
+    sites: np.ndarray
 
 
 def tet_mesh(
     mesh: Mesh,
+    points: Optional[np.ndarray] = None,
     *,
     split_constraints: bool = True,
     tolerance: float = 0.0,
@@ -108,6 +116,16 @@ def tet_mesh(
     ----------
     mesh : Mesh
         A 3D triangle mesh.
+    points : np.ndarray, optional
+        (S, 3) sites of the mesh beside the surface's own, in the mesh's
+        dtype and space: the mesh's transformation places them too. A site
+        inside the solid is a cell corner, one on an edge or a face of the
+        surface splits it. The order of the output points is not part of
+        the contract; a site coinciding with another or with
+        a surface vertex welds into the smaller one and a site in no kept
+        cell is no point. The index map's ``sites`` names each site's row,
+        -1 for those, and the report counts both (``sites_welded``,
+        ``sites_outside``).
     split_constraints : bool, default True
         Cut the crossings the constraint recovery finds, where it finds
         them. Without it the surface is meshed as given: no crossing is cut,
@@ -155,11 +173,20 @@ def tet_mesh(
         raise TypeError(
             "site_budget_ratio must be an int, got "
             f"{type(site_budget_ratio).__name__}")
+    if points is not None:
+        points = np.ascontiguousarray(points)
+        if points.dtype != mesh.dtype:
+            raise TypeError(
+                f"points dtype must match the mesh's ({mesh.dtype}), got "
+                f"{points.dtype}")
+        if points.ndim != 2 or points.shape[1] != 3:
+            raise ValueError(
+                f"points must be an (S, 3) array, got shape {points.shape}")
     suffix = build_suffix(InputMeta(mesh.faces.dtype, mesh.dtype, '3', 3))
     raw = getattr(_trueform.tetmesh, f"tet_mesh_{suffix}")(
         mesh._wrapper, bool(split_constraints), float(tolerance),
         None if site_budget_ratio is None else int(site_budget_ratio),
-        bool(return_report), bool(return_index_map))
+        bool(return_report), bool(return_index_map), points)
     tetrahedra, points = raw[0], raw[1]
     if return_report:
         fields = dict(raw[2])
@@ -169,7 +196,7 @@ def tet_mesh(
         answer = TetMeshStatus(raw[2])
     if not return_index_map:
         return tetrahedra, points, answer
-    facet_offsets, facet_triangles, face_offsets, face_data = raw[3]
+    facet_offsets, facet_triangles, face_offsets, face_data, sites = raw[3]
     return tetrahedra, points, answer, TetMeshIndexMap(
         facet_offsets=facet_offsets, facet_triangles=facet_triangles,
-        face_facets=OffsetBlockedArray(face_offsets, face_data))
+        face_facets=OffsetBlockedArray(face_offsets, face_data), sites=sites)

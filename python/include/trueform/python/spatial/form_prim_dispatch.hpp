@@ -14,9 +14,7 @@
 #pragma once
 
 #include "trueform/python/core/prim_dispatch.hpp"
-#include "trueform/python/spatial/form_intersects_primitive.hpp"
 #include "trueform/python/spatial/gather_ids.hpp"
-#include "trueform/python/spatial/neighbor_search.hpp"
 #include "trueform/python/spatial/ray_cast.hpp"
 #include "trueform/python/util/make_numpy_array.hpp"
 #include "trueform/python/util/ray_config_helper.hpp"
@@ -32,11 +30,19 @@
 #include <trueform/core/algorithm/parallel_for_each.hpp>
 #include <trueform/core/buffer.hpp>
 #include <trueform/core/distance.hpp>
+#include <trueform/core/form.hpp>
+#include <trueform/core/frame.hpp>
+#include <trueform/core/policy/frame.hpp>
+#include <trueform/spatial/intersects.hpp>
+#include <trueform/spatial/nearest_neighbor.hpp>
+#include <trueform/spatial/neighbor_search.hpp>
+#include <trueform/spatial/policy/tree.hpp>
 #include <trueform/spatial/distance.hpp>
 #include <trueform/core/intersects.hpp>
 #include <trueform/core/memory.hpp>
 #include <trueform/core/sphere.hpp>
 #include <trueform/core/views/sequence_range.hpp>
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -73,6 +79,13 @@ inline constexpr bool has_aabb_from_v = has_aabb_from<T>::value;
 //   Single-only  (1): gather_ids
 // ============================================================================
 
+template <typename RealT, std::size_t Dims>
+auto make_point_data(const RealT *src) -> RealT * {
+  auto *data = tf::allocate<RealT>(Dims);
+  std::copy(src, src + Dims, data);
+  return data;
+}
+
 template <typename FormWrapper, std::size_t Dims, typename RealT>
 auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
                             const char *suffix) -> void {
@@ -91,37 +104,31 @@ auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
   m.def(
       name("intersects_").c_str(),
       [](FormWrapper &fw, const PW &pw) -> nb::object {
-        if (!pw.is_batch()) {
-          auto hit = dispatch_single(
-              [&](const auto &prim) -> bool {
-                return form_intersects_primitive(fw, prim);
-              },
-              pw);
-          return nb::cast(hit);
+        fw.tree();
+        bool batch = pw.is_batch();
+        int n = pw.count();
+        std::int8_t one;
+        tf::buffer<std::int8_t> out;
+        auto *dst = &one;
+        if (batch) {
+          out.allocate(n);
+          dst = out.data();
         }
 
-        fw.tree();
-        int n = pw.count();
-        tf::buffer<std::int8_t> out;
-        out.allocate(n);
-        auto *dst = out.data();
-
         auto run = [&](const auto &form) {
-          auto compute = [&](int i) {
-            dst[i] = dispatch_at(
-                         [&](const auto &prim) -> bool {
-                           return tf::intersects(form, prim);
-                         },
-                         pw, i)
-                         ? std::int8_t{1}
-                         : std::int8_t{0};
-          };
-          if (n >= 1000)
-            tf::parallel_for_each(tf::make_sequence_range(n),
-                                  compute);
-          else
-            for (int i = 0; i < n; ++i)
-              compute(i);
+          dispatch_batch(
+              [&](const auto &prims) {
+                auto compute = [&](int i) {
+                  dst[i] = tf::intersects(form, prims[i]) ? std::int8_t{1}
+                                                          : std::int8_t{0};
+                };
+                if (n >= 1000)
+                  tf::parallel_for_each(tf::make_sequence_range(n), compute);
+                else
+                  for (int i = 0; i < n; ++i)
+                    compute(i);
+              },
+              pw, n);
         };
 
         if (fw.has_transformation())
@@ -131,6 +138,8 @@ auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
         else
           run(fw.make_primitive_range() | tf::tag(fw.tree()));
 
+        if (!batch)
+          return nb::cast(one != 0);
         return nb::cast(make_numpy_array<nb::shape<-1>>(
             std::move(out), {static_cast<size_t>(n)}));
       },
@@ -140,44 +149,30 @@ auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
   m.def(
       name("distance_").c_str(),
       [](FormWrapper &fw, const PW &pw) -> nb::object {
-        if (!pw.is_batch()) {
-          auto run = [&](const auto &form) {
-            return dispatch_single(
-                [&](const auto &prim) -> RealT {
-                  return tf::distance(form, prim);
-                },
-                pw);
-          };
-          RealT d;
-          if (fw.has_transformation())
-            d = run(fw.make_primitive_range() | tf::tag(fw.tree()) |
-                    tf::tag(
-                        tf::make_frame(fw.transformation_view())));
-          else
-            d = run(fw.make_primitive_range() | tf::tag(fw.tree()));
-          return nb::cast(d);
+        fw.tree();
+        bool batch = pw.is_batch();
+        int n = pw.count();
+        RealT one;
+        tf::buffer<RealT> out;
+        auto *dst = &one;
+        if (batch) {
+          out.allocate(n);
+          dst = out.data();
         }
 
-        fw.tree();
-        int n = pw.count();
-        tf::buffer<RealT> out;
-        out.allocate(n);
-        auto *dst = out.data();
-
         auto run = [&](const auto &form) {
-          auto compute = [&](int i) {
-            dispatch_at(
-                [&](const auto &prim) {
-                  dst[i] = tf::distance(form, prim);
-                },
-                pw, i);
-          };
-          if (n >= 1000)
-            tf::parallel_for_each(tf::make_sequence_range(n),
-                                  compute);
-          else
-            for (int i = 0; i < n; ++i)
-              compute(i);
+          dispatch_batch(
+              [&](const auto &prims) {
+                auto compute = [&](int i) {
+                  dst[i] = tf::distance(form, prims[i]);
+                };
+                if (n >= 1000)
+                  tf::parallel_for_each(tf::make_sequence_range(n), compute);
+                else
+                  for (int i = 0; i < n; ++i)
+                    compute(i);
+              },
+              pw, n);
         };
 
         if (fw.has_transformation())
@@ -187,6 +182,8 @@ auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
         else
           run(fw.make_primitive_range() | tf::tag(fw.tree()));
 
+        if (!batch)
+          return nb::cast(one);
         return nb::cast(make_numpy_array<nb::shape<-1>>(
             std::move(out), {static_cast<size_t>(n)}));
       },
@@ -196,44 +193,30 @@ auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
   m.def(
       name("distance2_").c_str(),
       [](FormWrapper &fw, const PW &pw) -> nb::object {
-        if (!pw.is_batch()) {
-          auto run = [&](const auto &form) {
-            return dispatch_single(
-                [&](const auto &prim) -> RealT {
-                  return tf::distance2(form, prim);
-                },
-                pw);
-          };
-          RealT d2;
-          if (fw.has_transformation())
-            d2 = run(fw.make_primitive_range() | tf::tag(fw.tree()) |
-                     tf::tag(
-                         tf::make_frame(fw.transformation_view())));
-          else
-            d2 = run(fw.make_primitive_range() | tf::tag(fw.tree()));
-          return nb::cast(d2);
+        fw.tree();
+        bool batch = pw.is_batch();
+        int n = pw.count();
+        RealT one;
+        tf::buffer<RealT> out;
+        auto *dst = &one;
+        if (batch) {
+          out.allocate(n);
+          dst = out.data();
         }
 
-        fw.tree();
-        int n = pw.count();
-        tf::buffer<RealT> out;
-        out.allocate(n);
-        auto *dst = out.data();
-
         auto run = [&](const auto &form) {
-          auto compute = [&](int i) {
-            dispatch_at(
-                [&](const auto &prim) {
-                  dst[i] = tf::distance2(form, prim);
-                },
-                pw, i);
-          };
-          if (n >= 1000)
-            tf::parallel_for_each(tf::make_sequence_range(n),
-                                  compute);
-          else
-            for (int i = 0; i < n; ++i)
-              compute(i);
+          dispatch_batch(
+              [&](const auto &prims) {
+                auto compute = [&](int i) {
+                  dst[i] = tf::distance2(form, prims[i]);
+                };
+                if (n >= 1000)
+                  tf::parallel_for_each(tf::make_sequence_range(n), compute);
+                else
+                  for (int i = 0; i < n; ++i)
+                    compute(i);
+              },
+              pw, n);
         };
 
         if (fw.has_transformation())
@@ -243,6 +226,8 @@ auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
         else
           run(fw.make_primitive_range() | tf::tag(fw.tree()));
 
+        if (!batch)
+          return nb::cast(one);
         return nb::cast(make_numpy_array<nb::shape<-1>>(
             std::move(out), {static_cast<size_t>(n)}));
       },
@@ -339,20 +324,10 @@ auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
       name("neighbor_search_").c_str(),
       [](FormWrapper &fw, const PW &pw,
          std::optional<RealT> radius) -> nb::object {
-        if (!pw.is_batch()) {
-          auto result = dispatch_single(
-              [&](const auto &prim) {
-                return neighbor_search<RealT, Dims>(fw, prim, radius);
-              },
-              pw);
-          if (!result)
-            return nb::none();
-          return nb::cast(*result);
-        }
-
         fw.tree();
         using Index =
             typename std::decay_t<decltype(fw.tree())>::index_type;
+        bool batch = pw.is_batch();
         int n = pw.count();
         RealT r =
             radius ? *radius : std::numeric_limits<RealT>::max();
@@ -368,34 +343,30 @@ auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
         auto *pts_dst = pts.data();
 
         auto run = [&](const auto &form) {
-          auto compute = [&](int i) {
-            dispatch_at(
-                [&](const auto &prim) {
-                  auto res = tf::neighbor_search(form, prim, r);
+          dispatch_batch(
+              [&](const auto &prims) {
+                auto compute = [&](int i) {
+                  auto res = tf::neighbor_search(form, prims[i], r);
                   if (res) {
                     id_dst[i] = res.element;
-                    dist_dst[i] =
-                        static_cast<RealT>(res.info.metric);
+                    dist_dst[i] = static_cast<RealT>(res.info.metric);
                     const auto &pt = res.info.point;
                     for (std::size_t d = 0; d < Dims; ++d)
-                      pts_dst[i * Dims + d] =
-                          static_cast<RealT>(pt[d]);
+                      pts_dst[i * Dims + d] = static_cast<RealT>(pt[d]);
                   } else {
                     id_dst[i] = static_cast<Index>(-1);
-                    dist_dst[i] =
-                        std::numeric_limits<RealT>::infinity();
+                    dist_dst[i] = std::numeric_limits<RealT>::infinity();
                     for (std::size_t d = 0; d < Dims; ++d)
                       pts_dst[i * Dims + d] = RealT{0};
                   }
-                },
-                pw, i);
-          };
-          if (n >= 100)
-            tf::parallel_for_each(tf::make_sequence_range(n),
-                                  compute);
-          else
-            for (int i = 0; i < n; ++i)
-              compute(i);
+                };
+                if (n >= 100)
+                  tf::parallel_for_each(tf::make_sequence_range(n), compute);
+                else
+                  for (int i = 0; i < n; ++i)
+                    compute(i);
+              },
+              pw, n);
         };
 
         if (fw.has_transformation())
@@ -404,6 +375,15 @@ auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
                   tf::make_frame(fw.transformation_view())));
         else
           run(fw.make_primitive_range() | tf::tag(fw.tree()));
+
+        if (!batch) {
+          if (id_dst[0] == static_cast<Index>(-1))
+            return nb::none();
+          return nb::make_tuple(
+              id_dst[0], dist_dst[0],
+              make_numpy_array<nb::shape<Dims>>(
+                  make_point_data<RealT, Dims>(pts_dst), {Dims}));
+        }
 
         return nb::cast(nb::make_tuple(
             make_numpy_array<nb::shape<-1>>(
@@ -423,19 +403,11 @@ auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
       name("neighbor_search_knn_").c_str(),
       [](FormWrapper &fw, const PW &pw, int k,
          std::optional<RealT> radius) -> nb::object {
-        if (!pw.is_batch()) {
-          return nb::cast(dispatch_single(
-              [&](const auto &prim) {
-                return neighbor_search<RealT, Dims>(fw, prim, k,
-                                                     radius);
-              },
-              pw));
-        }
-
         fw.tree();
         using Index =
             typename std::decay_t<decltype(fw.tree())>::index_type;
         using nn_t = tf::nearest_neighbor<Index, RealT, Dims>;
+        bool batch = pw.is_batch();
         int n = pw.count();
         RealT r =
             radius ? *radius : std::numeric_limits<RealT>::max();
@@ -455,40 +427,39 @@ auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
         auto *pts_dst = pts.data();
         auto *count_dst = counts.data();
 
-        tf::parallel_fill(ids, static_cast<Index>(-1));
+        if (batch)
+          tf::parallel_fill(ids, static_cast<Index>(-1));
 
         auto run = [&](const auto &form) {
-          tf::core::std_vector<nn_t> state_buf;
-          auto compute = [&](int i, tf::core::std_vector<nn_t> &buf) {
-            buf.resize(k);
-            auto knn =
-                tf::make_nearest_neighbors(buf.data(), k, r);
-            dispatch_at(
-                [&](const auto &prim) {
-                  tf::neighbor_search(form, prim, knn);
-                },
-                pw, i);
-            int cnt = static_cast<int>(knn.size());
-            count_dst[i] = cnt;
-            int base = i * k;
-            for (int j = 0; j < cnt; ++j) {
-              id_dst[base + j] = buf[j].element;
-              dist_dst[base + j] =
-                  static_cast<RealT>(buf[j].info.metric);
-              for (std::size_t d = 0; d < Dims; ++d)
-                pts_dst[(base + j) * Dims + d] =
-                    static_cast<RealT>(buf[j].info.point[d]);
-            }
-          };
-          if (n >= 100)
-            tf::parallel_for_each(tf::make_sequence_range(n),
-                                  compute,
-                                  std::move(state_buf));
-          else {
-            state_buf.resize(k);
-            for (int i = 0; i < n; ++i)
-              compute(i, state_buf);
-          }
+          dispatch_batch(
+              [&](const auto &prims) {
+                tf::core::std_vector<nn_t> state_buf;
+                auto compute = [&](int i, tf::core::std_vector<nn_t> &buf) {
+                  buf.resize(k);
+                  auto knn = tf::make_nearest_neighbors(buf.data(), k, r);
+                  tf::neighbor_search(form, prims[i], knn);
+                  int cnt = static_cast<int>(knn.size());
+                  count_dst[i] = cnt;
+                  int base = i * k;
+                  for (int j = 0; j < cnt; ++j) {
+                    id_dst[base + j] = buf[j].element;
+                    dist_dst[base + j] =
+                        static_cast<RealT>(buf[j].info.metric);
+                    for (std::size_t d = 0; d < Dims; ++d)
+                      pts_dst[(base + j) * Dims + d] =
+                          static_cast<RealT>(buf[j].info.point[d]);
+                  }
+                };
+                if (n >= 100)
+                  tf::parallel_for_each(tf::make_sequence_range(n), compute,
+                                        std::move(state_buf));
+                else {
+                  state_buf.resize(k);
+                  for (int i = 0; i < n; ++i)
+                    compute(i, state_buf);
+                }
+              },
+              pw, n);
         };
 
         if (fw.has_transformation())
@@ -497,6 +468,17 @@ auto register_form_prim_ops(nanobind::module_ &m, const char *form_name,
                   tf::make_frame(fw.transformation_view())));
         else
           run(fw.make_primitive_range() | tf::tag(fw.tree()));
+
+        if (!batch) {
+          nb::list found;
+          for (int j = 0; j < count_dst[0]; ++j)
+            found.append(nb::make_tuple(
+                static_cast<int>(id_dst[j]), dist_dst[j],
+                make_numpy_array<nb::shape<Dims>>(
+                    make_point_data<RealT, Dims>(pts_dst + static_cast<std::size_t>(j) * Dims),
+                    {Dims})));
+          return std::move(found);
+        }
 
         return nb::cast(nb::make_tuple(
             make_numpy_array<nb::shape<-1, -1>>(

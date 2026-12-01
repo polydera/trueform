@@ -38,7 +38,7 @@ auto register_simplified(nanobind::module_ &m) -> void {
             feature_weight, iterations, relaxation_iters, lambda, regions);
       },
       arg("mesh"), arg("error_rel") = 0.002f, arg("optimize_iterations") = 3,
-      arg("min_quality") = 0.3f, arg("preserve_boundary") = true,
+      arg("min_quality") = 0.47f, arg("preserve_boundary") = true,
       arg("stabilizer") = 1e-3, arg("parallel") = true,
       arg("feature_angle") = -1.0, arg("feature_weight") = 100.f,
       arg("iterations") = 1, arg("relaxation_iters") = 3, arg("lambda") = 0.5f,
@@ -59,7 +59,7 @@ auto register_simplified(nanobind::module_ &m) -> void {
             feature_weight, iterations, relaxation_iters, lambda, regions);
       },
       arg("mesh"), arg("error_rel") = 0.002, arg("optimize_iterations") = 3,
-      arg("min_quality") = 0.3, arg("preserve_boundary") = true,
+      arg("min_quality") = 0.47, arg("preserve_boundary") = true,
       arg("stabilizer") = 1e-3, arg("parallel") = true,
       arg("feature_angle") = -1.0, arg("feature_weight") = 100.0,
       arg("iterations") = 1, arg("relaxation_iters") = 3, arg("lambda") = 0.5,
@@ -80,7 +80,7 @@ auto register_simplified(nanobind::module_ &m) -> void {
             feature_weight, iterations, relaxation_iters, lambda, regions);
       },
       arg("mesh"), arg("error_rel") = 0.002f, arg("optimize_iterations") = 3,
-      arg("min_quality") = 0.3f, arg("preserve_boundary") = true,
+      arg("min_quality") = 0.47f, arg("preserve_boundary") = true,
       arg("stabilizer") = 1e-3, arg("parallel") = true,
       arg("feature_angle") = -1.0, arg("feature_weight") = 100.f,
       arg("iterations") = 1, arg("relaxation_iters") = 3, arg("lambda") = 0.5f,
@@ -101,7 +101,7 @@ auto register_simplified(nanobind::module_ &m) -> void {
             feature_weight, iterations, relaxation_iters, lambda, regions);
       },
       arg("mesh"), arg("error_rel") = 0.002, arg("optimize_iterations") = 3,
-      arg("min_quality") = 0.3, arg("preserve_boundary") = true,
+      arg("min_quality") = 0.47, arg("preserve_boundary") = true,
       arg("stabilizer") = 1e-3, arg("parallel") = true,
       arg("feature_angle") = -1.0, arg("feature_weight") = 100.0,
       arg("iterations") = 1, arg("relaxation_iters") = 3, arg("lambda") = 0.5,

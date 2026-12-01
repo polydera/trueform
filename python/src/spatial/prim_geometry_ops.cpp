@@ -63,25 +63,21 @@ auto register_prim_geometry_ops_impl(nanobind::module_ &m, const char *suffix)
         out.allocate(n);
         auto *dst = out.data();
 
-        auto compute = [&](int i) {
-          auto ptr = a.element_ptr(i);
-          if (type == prim_type::triangle) {
-            auto pts =
-                tf::make_points<Dims>(tf::make_range(ptr, 3 * Dims));
-            dst[i] = static_cast<RealT>(tf::area(tf::make_polygon<3>(pts)));
-          } else {
-            auto nv = a.poly_verts();
-            auto pts = tf::make_points<Dims>(tf::make_range(
-                ptr, static_cast<std::size_t>(nv) * Dims));
-            dst[i] = static_cast<RealT>(tf::area(tf::make_polygon(pts)));
-          }
+        auto run = [&](const auto &prims) {
+          auto compute = [&](int i) {
+            dst[i] = static_cast<RealT>(tf::area(prims[i]));
+          };
+          if (n >= 5000)
+            tf::parallel_for_each(tf::make_sequence_range(n), compute);
+          else
+            for (int i = 0; i < n; ++i)
+              compute(i);
         };
 
-        if (n >= 5000)
-          tf::parallel_for_each(tf::make_sequence_range(n), compute);
+        if (type == prim_type::triangle)
+          run(make_prim_range<prim_type::triangle>(a, n));
         else
-          for (int i = 0; i < n; ++i)
-            compute(i);
+          run(make_prim_range<prim_type::polygon>(a, n));
 
         return nb::cast(make_numpy_array<nb::shape<-1>>(
             std::move(out), {static_cast<size_t>(n)}));
