@@ -82,7 +82,9 @@ template <typename Index, typename Int> struct tet_wave_workspace {
 /// point's survivor, a piece two of whose corners became one dropped: identity
 /// after geometry. Every triangle a
 /// carrier gives pieces other than itself enters `changed`, ascending, its
-/// pieces in `pieces`, none where every piece of it dropped, and every point
+/// pieces in `pieces`, none where every piece of it dropped or where the
+/// drain states one of its corners on its opposite side, which makes it a
+/// line whatever its own chart reads (THE LINE LAW), and every point
 /// the wave states on a member's side enters `side_points_stated` as
 /// `{a, b, point}`, so every reader of the drain's side points reads it; a
 /// carrier still
@@ -351,8 +353,26 @@ auto wave_tet_lanes(
   for (std::size_t c = 0; c < n_carriers; ++c)
     n_failed += failed[c] != 0;
   const auto triangles = arrangement.triangles();
+  // a member whose side the drain states its own opposite corner on is a
+  // line: the neighbour across that side runs the corner as a point of the
+  // side, so the member's area is no surface's
+  const auto is_line = [&](std::size_t f) {
+    const auto &corners = members[f];
+    bool line = false;
+    for (std::size_t k = 0; k < 3 && !line; ++k) {
+      const Index apex = speaks(corners[(k + 2) % 3]);
+      rows_on_edge(member_triangle[f], k, [&](std::size_t r) {
+        line = line || speaks(side_rows[r][2]) == apex;
+      });
+    }
+    return line;
+  };
   for (std::size_t f = 0; f < members.size(); ++f) {
     const Index begin = Index(pieces.size());
+    if (is_line(f)) {
+      changed.push_back({member_triangle[f], begin, begin});
+      continue;
+    }
     const auto span = arrangement.face_range(Index(f));
     for (Index i = span[0]; i < span[1]; ++i) {
       const auto tri = triangles[std::size_t(i)];

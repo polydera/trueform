@@ -137,8 +137,8 @@ auto tb_csg_volume(const std::vector<tb_box> &boxes,
   for (const auto &box : boxes)
     operands.emplace_back(tb_double(tb_mesh_of(box)));
   auto forms = tf::test::tagged_forms(operands);
-  auto graph = tf::test::build_range_csg_graph(
-      tf::test::forms_range(forms), tf::test::sheets_of({}), {});
+  auto graph = tf::test::build_range_csg_graph(tf::test::forms_range(forms),
+                                               tf::test::sheets_of({}), {});
   std::vector<int> kept, cut;
   for (int i = 0; i < int(boxes.size()); ++i)
     (std::find(inward.begin(), inward.end(), i) != inward.end() ? cut : kept)
@@ -334,9 +334,11 @@ auto tb_rotation_of(std::mt19937_64 &rng) -> tb_rotation {
   for (auto &x : q)
     x /= norm;
   const double w = q[0], x = q[1], y = q[2], z = q[3];
-  return {1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
-          2 * (x * y + w * z),     1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
-          2 * (x * z - w * y),     2 * (y * z + w * x), 1 - 2 * (x * x + y * y)};
+  return {1 - 2 * (y * y + z * z), 2 * (x * y - w * z),
+          2 * (x * z + w * y),     2 * (x * y + w * z),
+          1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+          2 * (x * z - w * y),     2 * (y * z + w * x),
+          1 - 2 * (x * x + y * y)};
 }
 
 /// `n` boxes of sides in [0.1, 0.3) about centres in [0.2, 0.8)^3, each
@@ -516,15 +518,12 @@ TEST_CASE("make_tet_mesh: sixteen rotated boxes on grids of their own mesh "
             tb_generic_grids(tb_rotated_boxes(16, 20261108u + 16u))) == "");
 }
 
-TEST_CASE("make_tet_mesh: sixty-four rotated boxes on grids of their own are "
-          "refused",
+TEST_CASE("make_tet_mesh: sixty-four rotated boxes on grids of their own "
+          "mesh their union",
           "[tetmesh][cut][.]") {
-  // Refused on depth, not hidden: segments and faces whose frames run out
-  // at the deep lattice's cap (tet_mesh_report::refused_depth); it waits for
-  // the deeper frame. Seconds, so it runs on request, not in the suite.
-  const auto boxes = tb_generic_grids(tb_rotated_boxes(64, 20261108u + 64u));
-  const auto [tets, report, map] =
-      tf::test::build_tet_mesh_double(tb_surface_of(boxes, {}));
-  CHECK(report.status == tf::tet_mesh_status::refused);
-  CHECK(report.refused_depth > 0);
+  // A drain's point within the quantum of its pair's earlier mint is that
+  // mint, so the drains that ran out at the deep lattice's cap now fuse and
+  // the union meshes. Seconds, so it runs on request, not in the suite.
+  CHECK(tb_meshes_boxes(
+            tb_generic_grids(tb_rotated_boxes(64, 20261108u + 64u))) == "");
 }

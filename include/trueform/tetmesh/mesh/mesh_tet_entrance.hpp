@@ -35,6 +35,7 @@
 #include "../../topology/cdt/dt3/check_tetrahedralization_validity.hpp"
 #include "../../topology/cdt/dt3/compact_tetrahedralization.hpp"
 #include "../../topology/cdt/dt3/publish_tetrahedralization.hpp"
+#include "../../topology/cdt/dt3/reclaim_tet_dead_rows.hpp"
 #include "../../topology/cdt/dt3/recovery/recover_tet_face_phase.hpp"
 #include "../../topology/cdt/dt3/recovery/recover_tet_segment_phase.hpp"
 #include "../../topology/cdt/dt3/recovery/retire_tet_segments.hpp"
@@ -48,6 +49,11 @@
 #include "../../topology/cdt/dt3/recovery/tet_segment_status.hpp"
 #include "../../topology/cdt/dt3/recovery/tet_stamps.hpp"
 #include "../../topology/cdt/dt3/recovery/walk_to_tet_point.hpp"
+#include "../../topology/cdt/dt3/refine/measure_tet_site_sizes.hpp"
+#include "../../topology/cdt/dt3/refine/refine_tet_complex.hpp"
+#include "../../topology/cdt/dt3/refine/state_tet_acute_segment_ends.hpp"
+#include "../../topology/cdt/dt3/refine/tet_quality_policy.hpp"
+#include "../../topology/cdt/dt3/refine/tet_refinement_workspace.hpp"
 #include "../../topology/cdt/dt3/resolve_tet_retired_sites.hpp"
 #include "../../topology/cdt/dt3/retire_tet_faces.hpp"
 #include "../../topology/cdt/dt3/tet_claim_workspace.hpp"
@@ -82,11 +88,13 @@
 #include "../tet_mesh_index_map.hpp"
 #include "../tet_mesh_report.hpp"
 #include "../tet_mesh_status.hpp"
+#include "./carry_tet_kept_cells.hpp"
 #include "./compact_tet_facets.hpp"
 #include "./count_flat_tet_cells.hpp"
 #include "./count_inverted_tets.hpp"
 #include "./count_negative_tet_cells.hpp"
 #include "./count_tet_deep_sites.hpp"
+#include "./count_tet_sites.hpp"
 #include "./emit_tet_face_children.hpp"
 #include "./emit_tet_mesh.hpp"
 #include "./gather_tet_face_owners.hpp"
@@ -108,7 +116,13 @@ namespace tf::tetmesh {
 /// Mesh the solid `polygons` winds from its `entrance`: the Delaunay build
 /// over the sites, phase S over the edges bounding the entrance's facets
 /// and then phase F over the facets, region labeling by winding, the
-/// restoration of the kept cells to Delaunay (@ref restore_tet_kept_cells), and
+/// restoration of the kept cells to Delaunay (@ref restore_tet_kept_cells), the
+/// refinement of the kept cells — to the sizing `config.size_factor` states
+/// where it is positive, every site sized by its surface edges
+/// (@ref tf::topology::cdt::dt3::measure_tet_site_sizes) and the points
+/// proposed and inserted by the size path's rounds, then toward
+/// `config.quality` where it is positive
+/// (@ref tf::topology::cdt::dt3::refine_tet_complex) — and
 /// emission of the positively wound cells in `RealOut`, with the status, or
 /// under a `ReportTag` of `tf::return_report_t` the report and the
 /// diagnostics only it measures, and under a `ReturnTag` of
@@ -125,12 +139,16 @@ namespace tf::tetmesh {
 /// drain re-enters phase S on the pieces' rims and the segments refused for
 /// depth, and phase F on the pieces and the faces still refused, continuing
 /// both on the rows as they stand: the first wave compacts after each phase,
-/// a drain compacts nothing, and the complex is compacted once after the last
-/// drain. The complex is canonical where its order is a product, the build's
-/// publish and the emit, and keeps its order between. A created point in
-/// the cell of the reach grid a site an earlier drain minted for the same
-/// pair of input faces stands in is that site, fused into it, its rows
-/// naming the point the site stands for, so every drain that mints mints
+/// a drain and a census round reclaim their dead rows by count alone
+/// (@ref tf::topology::cdt::dt3::reclaim_tet_dead_rows), and the complex is
+/// compacted once after the last of them. The complex's order is a product
+/// where it is published — the build's publish, the restoration's canonical
+/// one the refinement's rounds read in row order, and the deterministic one
+/// the refinement's end states for the emission (@ref carry_tet_regions) — and
+/// keeps its order between. A created point in the cell of the reach grid a
+/// site an earlier drain minted for the same pair of input faces stands in is
+/// that site, fused into it, its rows naming the point the site stands for, so
+/// every drain that mints mints
 /// in a cell no earlier mint of its crossing stands in. THE DRAINS' MEASURE
 /// (@ref tet_drain_measure): a drain either mints, consuming the one site
 /// budget, or strictly reduces the crossings it was handed, so the drains
@@ -142,16 +160,26 @@ namespace tf::tetmesh {
 /// withdraws refuses the run, each counted in the census.
 /// Coincident sites weld in the build, to the lowest name, and a segment splits
 /// at a site standing on it, so a seam the entrance's triangles leave open may
-/// close in the recovery: where the entrance counts an open edge and every
-/// constraint recovered, the openness is read on the recovered surface
-/// (@ref measure_tet_recovered_openness), a hole refused as `open` and any
-/// other free edge as `unwound`. The sites the complex may hold are
-/// `config.site_budget_ratio` per entrance site, one budget the recovery's
-/// splits and face points and the drains' mints all consume.
-/// corners and the rung's widths are the caller's to state in `report`.
-template <typename RealOut, typename Policy, typename Index, typename RealT,
-          typename Int, typename Coord, typename ReportTag, typename ReturnTag>
+/// close in the recovery: where the entrance counts an open edge, the openness
+/// is read on the recovered surface (@ref measure_tet_recovered_openness), a
+/// hole refused as `open` and any other free edge as `unwound` — and where some
+/// constraint refused, a hole still refuses as `open`, the input's free edges
+/// standing among the missing faces, and anything else as `refused`. A planar
+/// input refuses as `rank_deficient` in the build, before any surface is
+/// recovered; caller sites that span the space give the same input a
+/// recovered surface, and its hole reads `open` there. The sites the complex
+/// may hold are `config.site_budget_ratio` per entrance site, one budget the
+/// recovery's splits and face points, the drains' mints and the refinement's
+/// points all consume. corners
+/// and the rung's widths are the caller's to state in `report`. `caller_sites`
+/// are the points the entrance appended after the surface's, or `tf::none`. The
+/// order of the output points is not part of the contract: the index map's
+/// `sites` and face maps name them.
+template <typename RealOut, typename Policy, typename Sites, typename Index,
+          typename RealT, typename Int, typename Coord, typename ReportTag,
+          typename ReturnTag>
 auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
+                       const Sites &caller_sites,
                        tet_entrance<Index, RealT, Int, Coord> entrance,
                        tf::tet_mesh_report report,
                        const tf::tet_mesh_config &config, ReportTag,
@@ -177,7 +205,8 @@ auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
     for (std::size_t f = 0; f < recovery.status.size(); ++f) {
       const bool refused =
           recovery.status[f] != dt3::tet_face_status::recovered &&
-          recovery.status[f] != dt3::tet_face_status::retired;
+          recovery.status[f] != dt3::tet_face_status::retired &&
+          recovery.status[f] != dt3::tet_face_status::line;
       report.refused_faces += refused;
       report.refused_depth += refused && recovery.deep[f];
     }
@@ -192,6 +221,7 @@ auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
     report.census.shell_splits = phase.segment.shell_splits;
     report.census.segments_refused = report.refused_segments;
     report.census.segments_capped = phase.segment.passes_capped;
+    report.census.segments_coplanar = phase.segment.coplanar;
     report.census.region_tasks = phase.segment.region_tasks;
     report.census.region_deferred = phase.segment.region_deferred;
     report.census.unrestored_facets = phase.segment.unrestored;
@@ -200,6 +230,7 @@ auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
     report.census.search_recovered = phase.segment.search_recovered;
     report.census.split_rows = phase.segment.split_rows;
     report.census.hull_barred = phase.segment.flips.hull_barred;
+    report.census.search_capped = phase.segment.flips.search_capped;
     report.census.restored_before_faces = phase.segment.restored_before_faces;
     if constexpr (std::is_same_v<ReportTag, tf::return_report_t>) {
       if constexpr (std::is_same_v<ReturnTag, tf::return_index_map_t>)
@@ -239,10 +270,17 @@ auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
   tf::core::std_vector<face_t> faces(surface.triangles.size());
   const auto &slot = owner._index_map.f();
   const std::size_t built = points.size();
+  constexpr bool sited = !std::is_same_v<Sites, tf::none_t>;
+  if constexpr (reports && sited)
+    report.sites_welded =
+        count_tet_sites(owner, built - caller_sites.size(), built,
+                        [](std::size_t input, std::size_t standing,
+                           std::size_t) { return standing != input; });
   // the one producer of the drain's identities: the entrance's points first,
-  // each seated at the site the build stood it at
+  // each seated at the site the build stood it at, a welded one retired into
+  // the original its site keeps
   tet_identity_authority<Index, Int> authority;
-  authority.name_originals(points, slot);
+  authority.name_originals(points, slot, owner._index_map.kept_ids());
   const auto slot_of = [&authority](Index p) { return authority.slot_of(p); };
   // every identity is live, retired or vanished against the complex as it
   // stands: no published cell names the site of a retired identity
@@ -339,7 +377,7 @@ auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
                                              census_due, phase, recovery,
                                              name_crossing))
         return {made[0], census_due.size(), false};
-      compact();
+      dt3::reclaim_tet_dead_rows<true>(owner);
       return {made[0], census_due.size(), true};
     };
     return run_tet_census_rounds(dt3::tet_execution_tuning::census_rounds,
@@ -350,7 +388,8 @@ auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
           facets_of(), tf::make_sequence_range(Index(facets_of().size())),
           frame_bits, phase, surface.link, name_crossing))
     return capacity();
-  compact();
+  // the face phase reads a complex with dead rows; the rows reclaim by count
+  dt3::reclaim_tet_dead_rows<true>(owner);
   if (!dt3::recover_tet_face_phase<true>(
           owner, work, facets_of(),
           tf::make_sequence_range(Index(facets_of().size())), phase, recovery,
@@ -601,7 +640,7 @@ auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
     } else
       break;
   }
-  if (report.drains)
+  if (report.drains || report.census.collapsed)
     compact();
   const auto facets = facets_of();
   const std::size_t n_facets = facets.size();
@@ -613,7 +652,8 @@ auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
   }
   const bool recovered = !report.refused_segments && !report.refused_faces;
   tf::buffer<dt3::tet_facet_owner<Index>> face_owners;
-  if (recovered && entrance.surface.open_edges.unbalanced) {
+  if (entrance.surface.open_edges.unbalanced &&
+      (recovered || entrance.surface.open_edges.boundary)) {
     tet_face_map_workspace<Index> surface_work;
     tf::face_membership<Index> membership;
     tf::offset_block_buffer<Index, face_t> surface;
@@ -621,7 +661,7 @@ auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
         owner, facets, recovery.status, face_owners, surface_work, steps,
         membership, surface);
     report.recovered_open_edges = openness.edges.unbalanced;
-    if (openness.edges.unbalanced) {
+    if (openness.edges.unbalanced && (recovered || openness.holed)) {
       report.status = openness.holed ? tf::tet_mesh_status::open
                                      : tf::tet_mesh_status::unwound;
       if constexpr (reports)
@@ -649,6 +689,39 @@ auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
       restore_tet_kept_cells(owner, covering, regions, phase.segment);
 
   account();
+  if ((config.quality > 0 || config.size_factor > 0) &&
+      report.status == tf::tet_mesh_status::meshed) {
+    dt3::tet_refinement_workspace<Index, Coord> refinement;
+    refinement.refines_surface =
+        config.surface == tf::tet_mesh_surface::refinable;
+    if (config.size_factor > 0) {
+      refinement.sized = true;
+      refinement.restores = config.restore_between_rounds;
+      refinement.qualified = config.quality > 0;
+      refinement.band.gradation = config.gradation;
+      dt3::tet_site_size_workspace<Index> sizing;
+      dt3::measure_tet_site_sizes(owner, faces, config.size_factor, sizing,
+                                  refinement.band.sizes);
+    }
+    if (refinement.refines_surface)
+      dt3::state_tet_acute_segment_ends(
+          owner, phase.segment, phase.edges, phase.holders,
+          std::min(phase.edge_block.size(), recovery.status.size()),
+          [&phase, &recovery](std::size_t f) {
+            return recovery.status[f] == dt3::tet_face_status::recovered
+                       ? phase.edge_block[f]
+                       : Index(-1);
+          },
+          refinement.rim_ends, refinement.acute_ends);
+    report.refinement = dt3::refine_tet_complex(
+        owner, dt3::tet_quality_policy{config.quality}, regions.winding,
+        phase.segment, phase.segment.site_budget,
+        [&owner, &covering, &regions] {
+          carry_tet_kept_cells<false>(owner, covering, regions,
+                                      [](Index) { return false; });
+        },
+        authority, refinement);
+  }
   gather_tet_face_owners(owner, face_owners);
   tf::buffer<char> used;
   used.allocate(dt3::tet_site_count(owner));
@@ -663,9 +736,17 @@ auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
       },
       tf::checked);
   tf::buffer<Index> point_of;
+  tf::buffer<char> marks;
+  tf::buffer<Index> by_input;
   mesh = emit_tet_mesh<RealOut, Index>(
       owner, [&regions](std::size_t cell) { return regions.winding[cell] > 0; },
-      used, surface.converter, entrance.frame_bits, point_of);
+      used, surface.converter, entrance.frame_bits, marks, by_input, point_of);
+  if constexpr (reports && sited)
+    report.sites_outside = count_tet_sites(
+        owner, built - caller_sites.size(), built,
+        [&point_of](std::size_t input, std::size_t standing, std::size_t slot) {
+          return standing == input && point_of[slot] < 0;
+        });
   if constexpr (reports) {
     report.inverted = count_inverted_tets(mesh);
     report.flat = count_flat_tet_cells(owner, [&regions](std::size_t cell) {
@@ -690,6 +771,20 @@ auto mesh_tet_entrance(const tf::polygons<Policy> &polygons,
     } else
       state_tet_face_facets(polygons.faces().size(), surface.facets,
                             surface.parents, map_work, map.face_facets);
+    if constexpr (sited) {
+      const std::size_t first = built - caller_sites.size();
+      const auto &f = owner._index_map.f();
+      const auto &kept = owner._index_map.kept_ids();
+      map.sites.allocate(caller_sites.size());
+      tf::parallel_for_each(
+          tf::make_sequence_range(caller_sites.size()),
+          [&map, &f, &kept, &point_of, first](std::size_t i) {
+            const auto slot = std::size_t(f[first + i]);
+            map.sites[i] = std::size_t(kept[slot]) == first + i ? point_of[slot]
+                                                                : Index(-1);
+          },
+          tf::checked);
+    }
   }
   return finish();
 }

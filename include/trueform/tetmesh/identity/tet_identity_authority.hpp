@@ -15,15 +15,18 @@
 #include "../../core/algorithm/parallel_fill.hpp"
 #include "../../core/algorithm/parallel_for_each.hpp"
 #include "../../core/algorithm/reduce.hpp"
+#include "../../core/algorithm/sequenced_generate.hpp"
 #include "../../core/buffer.hpp"
 #include "../../core/checked.hpp"
 #include "../../core/config/verify.hpp"
+#include "../../core/views/drop.hpp"
 #include "../../core/views/sequence_range.hpp"
 #include "../../exact/vertex.hpp"
 #include "../../intersect/graph/elect_identity_components.hpp"
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <tbb/parallel_sort.h>
 #include <tuple>
 #include <utility>
@@ -52,6 +55,18 @@ namespace tf::tetmesh {
 /// relabels the loser into the winner, which keeps its position. A death is
 /// stated nowhere: an identity no published cell names is dead by
 /// definition (@ref account_tet_identities).
+///
+/// THE REFINEMENT'S IDENTITIES: the size path's rounds stage their points,
+/// then place some and drop the rest. A staged point is an identity from
+/// its staging (@ref mint, in the round's staged order, pair `{-1, -1}`,
+/// no seat), and the round's final compaction seats the placed ones by one
+/// monotone map (@ref seat), an unplaced identity staying unseated: no
+/// published cell names it, so it is dead by definition and accounted
+/// `vanished`, its death stated nowhere. Its position is the kernel's — the
+/// site row it is placed at, at whatever depth the kernel stores it — and
+/// not this table's: the refinement mints after the last drain, so every
+/// identity from @ref refined_from on reads its position at its seat, and
+/// @ref position_of answers only the identities the drain's statements named.
 ///
 /// The retirements are a dense parent lane, chased to the standing
 /// identity; @ref close ends a statement, compressing every chase it made
@@ -82,8 +97,18 @@ public:
   auto target(Index id) const -> Index {
     return _parent[std::size_t(id)] == none ? none : standing(id);
   }
+  /// The lattice position the drain's statement named `id` at; an identity
+  /// the refinement minted has none here (@ref refined_from).
   auto position_of(Index id) const -> const pt3_t & {
+    if constexpr (tf::core::verification)
+      tf::core::verify(id < _refined_from,
+                       "a refined identity's position is its seat's");
     return _positions[std::size_t(id)];
+  }
+  /// The first identity the refinement minted, every later one its too;
+  /// `n_identities()` while it minted none.
+  auto refined_from() const -> Index {
+    return _refined_from < n_identities() ? _refined_from : n_identities();
   }
   /// The pair of input faces `id` was minted for, `{-1, -1}` for an
   /// original.
@@ -110,8 +135,9 @@ public:
            _pairs[std::size_t(id)] == pair;
   }
   /// The identity standing at exactly `p`, `-1` where none is named there:
-  /// one binary search.
-  auto standing_at(const pt3_t &p) const -> Index {
+  /// one binary search, the table stated at the first read.
+  auto standing_at(const pt3_t &p) -> Index {
+    state_table();
     const Index named = named_at(p);
     return named == none ? none : standing(named);
   }
@@ -126,12 +152,17 @@ public:
   // ---- the verbs -----------------------------------------------------
 
   /// The entrance's points as originals, original `i` at `points[i]` and
-  /// seated at `slots[i]`, one original per position as the entrance states
-  /// them (@ref state_tet_reach_cells). Once, before any other verb: the
-  /// lanes and the seats in parallel over the originals and one parallel
-  /// sort. O(n log n).
-  template <typename Points, typename Slots>
-  auto name_originals(const Points &points, const Slots &slots) -> void {
+  /// seated at `slots[i]`, site `s` keeping the original `kept[s]`. The
+  /// entrance states one surface point per position
+  /// (@ref state_tet_reach_cells) and appends the caller's sites beside
+  /// them, so a site may stand where another original stands; the build
+  /// welds those into one site under the smallest name, and every other
+  /// original at it is retired into the one the site keeps. Once, before
+  /// any other verb: the lanes and the seats in parallel over the originals
+  /// and one parallel sort. O(n log n).
+  template <typename Points, typename Slots, typename Kept>
+  auto name_originals(const Points &points, const Slots &slots,
+                      const Kept &kept) -> void {
     if constexpr (tf::core::verification)
       tf::core::verify(_parent.size() == 0, "the originals are named first");
     const std::size_t n = points.size();
@@ -140,22 +171,25 @@ public:
     _pairs.allocate(n);
     _parent.allocate(n);
     _slot.allocate(n);
-    _table.allocate(n);
+    _table.clear();
+    _tabled = false;
     tf::parallel_for_each(
         tf::make_sequence_range(n),
-        [this, &points, &slots](std::size_t i) {
+        [this, &points, &slots, &kept](std::size_t i) {
+          const Index keeps = Index(kept[std::size_t(slots[i])]);
           _positions[i] = points[i];
           _pairs[i] = {none, none};
-          _parent[i] = none;
+          _parent[i] = keeps == Index(i) ? none : keeps;
           _slot[i] = Index(slots[i]);
-          _table[i] = {points[i], Index(i)};
         },
         tf::checked);
-    tbb::parallel_sort(_table.begin(), _table.end());
-    if constexpr (tf::core::verification)
-      for (std::size_t t = 1; t < n; ++t)
-        tf::core::verify(_table[t].position != _table[t - 1].position,
-                         "the entrance states one original per position");
+    tf::sequenced_generate(
+        tf::make_sequence_range(n), _retired,
+        [this](std::size_t id, tf::buffer<Index> &retired) {
+          if (_parent[id] != none)
+            retired.push_back(Index(id));
+        },
+        tf::checked);
     const Index sites =
         n ? tf::reduce(
                 _slot, [](Index a, Index b) { return std::max(a, b); },
@@ -167,7 +201,8 @@ public:
     tf::parallel_for_each(
         tf::make_sequence_range(n),
         [this](std::size_t id) {
-          _at_slot[std::size_t(_slot[id])] = Index(id);
+          if (_parent[id] == none)
+            _at_slot[std::size_t(_slot[id])] = Index(id);
         },
         tf::checked);
     close();
@@ -183,6 +218,7 @@ public:
                       tf::buffer<Index> &ids) -> Index {
     const std::size_t m = points.size();
     const Index first = n_identities();
+    state_table();
     ids.allocate(m);
     auto &fresh = _fresh;
     fresh.allocate(m);
@@ -232,6 +268,62 @@ public:
                merged.begin());
     std::swap(_table, merged);
     return first;
+  }
+
+  /// `n` created identities staged by the refinement, identity `first + i`
+  /// for the round's staged point `i`, each for the pair `{-1, -1}` and
+  /// unseated until @ref seat places it; returns `first`. Their positions
+  /// are the kernel's (@ref refined_from). The lanes grow by `n` in
+  /// parallel. O(n).
+  auto mint(std::size_t n) -> Index {
+    const Index first = n_identities();
+    if (_refined_from > first)
+      _refined_from = first;
+    const std::size_t at = std::size_t(first);
+    _positions.reallocate(at + n);
+    _pairs.reallocate(at + n);
+    _parent.reallocate(at + n);
+    _slot.reallocate(at + n);
+    tf::parallel_for_each(
+        tf::make_sequence_range(at, at + n),
+        [this](std::size_t id) {
+          _positions[id] = pt3_t{};
+          _pairs[id] = {none, none};
+          _parent[id] = none;
+          _slot[id] = none;
+        },
+        tf::checked);
+    return first;
+  }
+  /// The staged identities `[first, first + slots.size())` seated by the
+  /// round's one monotone map: identity `first + i` at site `slots[i]`, an
+  /// unplaced one (`-1`) left unseated — never placed, dead by definition.
+  /// The slot lane grows to the largest site once, every seat written in
+  /// parallel. O(n).
+  template <typename Slots> auto seat(Index first, const Slots &slots) -> void {
+    const std::size_t n = slots.size();
+    const Index top = tf::reduce(
+        slots, [](Index a, Index b) { return std::max(a, b); }, none,
+        tf::checked);
+    if (top != none && std::size_t(top) >= _at_slot.size()) {
+      const std::size_t known = _at_slot.size();
+      _at_slot.reallocate(std::size_t(top) + 1);
+      tf::parallel_fill(tf::drop(_at_slot, known), none);
+    }
+    tf::parallel_for_each(
+        tf::make_sequence_range(n),
+        [this, first, &slots](std::size_t i) {
+          const Index slot = Index(slots[i]);
+          const auto id = std::size_t(first) + i;
+          if constexpr (tf::core::verification)
+            tf::core::verify(_slot[id] == none,
+                             "a staged identity is seated once");
+          if (slot == none)
+            return;
+          _slot[id] = slot;
+          _at_slot[std::size_t(slot)] = Index(id);
+        },
+        tf::checked);
   }
 
   /// The identity `id` seated at site `slot`. O(1).
@@ -318,7 +410,30 @@ private:
              std::tie(y.position[0], y.position[1], y.position[2], y.id);
     }
   };
+  /// The originals by position, stated at the first statement that names
+  /// points by position: a run no drain reaches never sorts them.
+  auto state_table() -> void {
+    if (_tabled)
+      return;
+    _tabled = true;
+    const std::size_t n = std::size_t(_n_originals);
+    _table.allocate(n);
+    tf::parallel_for_each(
+        tf::make_sequence_range(n),
+        [this](std::size_t i) { _table[i] = {_positions[i], Index(i)}; },
+        tf::checked);
+    tbb::parallel_sort(_table.begin(), _table.end());
+    if constexpr (tf::core::verification)
+      for (std::size_t t = 1; t < n; ++t)
+        tf::core::verify(_table[t].position != _table[t - 1].position ||
+                             standing(_table[t].id) ==
+                                 standing(_table[t - 1].id),
+                         "the originals at one position are the ones the "
+                         "build welded into one site");
+  }
   auto named_at(const pt3_t &p) const -> Index {
+    if constexpr (tf::core::verification)
+      tf::core::verify(_tabled, "the position table is stated before a read");
     const auto at = std::lower_bound(_table.begin(), _table.end(),
                                      position_entry{p, Index(-1)});
     return at != _table.end() && at->position == p ? at->id : none;
@@ -329,12 +444,14 @@ private:
   }
 
   Index _n_originals = 0;
+  Index _refined_from = std::numeric_limits<Index>::max();
   tf::buffer<pt3_t> _positions;
   tf::buffer<pair_t> _pairs;
   tf::buffer<Index> _parent;
   tf::buffer<Index> _slot;
   tf::buffer<Index> _at_slot;
   tf::buffer<position_entry> _table;
+  bool _tabled = false;
   tf::buffer<Index> _retired;
   tf::buffer<row_t> _rows;
   tf::buffer<row_t> _stated_rows;

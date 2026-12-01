@@ -62,7 +62,7 @@ TEST_CASE("tet identity authority: originals, a statement's mints, and the "
                                             authority_point(4, 0, 0),
                                             authority_point(0, 4, 0)};
   const std::vector<int> slots{0, 1, 2};
-  authority.name_originals(originals, slots);
+  authority.name_originals(originals, slots, slots);
   CHECK(authority.n_originals() == 3);
   CHECK(authority.n_created() == 0);
   CHECK(authority.standing_at(authority_point(0, 4, 0)) == 2);
@@ -96,6 +96,31 @@ TEST_CASE("tet identity authority: originals, a statement's mints, and the "
   CHECK(authority.n_created() == 2);
 }
 
+TEST_CASE("tet identity authority: originals the build welded into one site "
+          "retire into the one it keeps",
+          "[tetmesh][identity]") {
+  authority_t authority;
+  // a caller's site 3 at the surface point 1, and sites 4 and 5 at one
+  // position: the build keeps the smallest name at each site
+  const std::vector<authority_pt> originals{
+      authority_point(0, 0, 0), authority_point(8, 0, 0),
+      authority_point(0, 8, 0), authority_point(8, 0, 0),
+      authority_point(4, 4, 4), authority_point(4, 4, 4)};
+  authority.name_originals(originals, std::vector<int>{0, 1, 2, 1, 3, 3},
+                           std::vector<int>{0, 1, 2, 4});
+  CHECK(authority.target(1) == -1);
+  CHECK(authority.target(3) == 1);
+  CHECK(authority.target(4) == -1);
+  CHECK(authority.target(5) == 4);
+  CHECK(authority.identity_at(1) == 1);
+  CHECK(authority.identity_at(3) == 4);
+  CHECK(authority.standing_at(authority_point(8, 0, 0)) == 1);
+  CHECK(authority.standing_at(authority_point(4, 4, 4)) == 4);
+  REQUIRE(authority.rows().size() == 2);
+  CHECK(authority.rows()[0] == std::array<int, 3>{1, 3, 1});
+  CHECK(authority.rows()[1] == std::array<int, 3>{1, 5, 4});
+}
+
 TEST_CASE("tet identity authority: the election, a weld, a retirement and "
           "the chase to the standing identity",
           "[tetmesh][identity]") {
@@ -103,7 +128,8 @@ TEST_CASE("tet identity authority: the election, a weld, a retirement and "
   const std::vector<authority_pt> originals{authority_point(0, 0, 0),
                                             authority_point(8, 0, 0),
                                             authority_point(0, 8, 0)};
-  authority.name_originals(originals, std::vector<int>{0, 1, 2});
+  authority.name_originals(originals, std::vector<int>{0, 1, 2},
+                           std::vector<int>{0, 1, 2});
   tf::buffer<int> ids;
   authority.name_positions(std::vector<authority_pt>{authority_point(1, 0, 0),
                                                      authority_point(1, 1, 0)},
@@ -161,7 +187,7 @@ TEST_CASE("tet identity authority: a kernel collapse stated as its "
     slots.push_back(owner._index_map.f()[i]);
   }
   authority_t authority;
-  authority.name_originals(originals, slots);
+  authority.name_originals(originals, slots, owner._index_map.kept_ids());
 
   // an interior site onto a neighbour the election names its survivor
   bool collapsed = false;
@@ -250,7 +276,8 @@ TEST_CASE("tet identity authority: two statements' rows merged equal the "
       authority_point(0, 0, 0), authority_point(6, 0, 0),
       authority_point(0, 6, 0), authority_point(0, 0, 6),
       authority_point(6, 6, 0), authority_point(6, 6, 6)};
-  authority.name_originals(originals, std::vector<int>{0, 1, 2, 3, 4, 5});
+  authority.name_originals(originals, std::vector<int>{0, 1, 2, 3, 4, 5},
+                           std::vector<int>{0, 1, 2, 3, 4, 5});
   CHECK(authority.identity_at(4) == 4);
 
   const auto full_rows = [&authority] {
@@ -295,7 +322,8 @@ TEST_CASE("tet identity authority: the exact lattice is the identity",
   authority_t authority;
   const std::vector<authority_pt> originals{authority_point(1, 1, 1),
                                             authority_point(9, 1, 1)};
-  authority.name_originals(originals, std::vector<int>{0, 1});
+  authority.name_originals(originals, std::vector<int>{0, 1},
+                           std::vector<int>{0, 1});
   // a point at an original's position is the original; one a unit away is
   // a point of its own
   tf::buffer<int> ids;

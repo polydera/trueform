@@ -12,12 +12,14 @@
  */
 #pragma once
 #include "../../core/aabb_from.hpp"
+#include "../../core/aabb_union.hpp"
 #include "../../core/algorithm/parallel_fill.hpp"
 #include "../../core/algorithm/parallel_for_each.hpp"
 #include "../../core/blocked_buffer.hpp"
 #include "../../core/buffer.hpp"
 #include "../../core/checked.hpp"
 #include "../../core/frame_of.hpp"
+#include "../../core/none.hpp"
 #include "../../core/points.hpp"
 #include "../../core/points_buffer.hpp"
 #include "../../core/polygons.hpp"
@@ -41,6 +43,7 @@
 #include "./tet_facet_workspace.hpp"
 #include <array>
 #include <cstddef>
+#include <type_traits>
 
 namespace tf::tetmesh {
 
@@ -60,10 +63,15 @@ namespace tf::tetmesh {
 /// near-coplanar faces pool onto one plane, and the band it ran at is the
 /// one every drain states its contacts under; at zero nothing of the door
 /// executes. Crossings are the recovery's to find and the drains' to resolve
-/// (@ref cut_tet_pairs).
-template <typename Index, typename Int, typename Coord, typename Policy>
+/// (@ref cut_tet_pairs). `sites`, the caller's points or `tf::none`, are
+/// placed by the same frame and appended after the surface's points in their
+/// order, the converter fitted to the box of both; the door and the reach
+/// grid read the surface alone, so a site joins another point only where the
+/// build welds it.
+template <typename Index, typename Int, typename Coord, typename Policy,
+          typename Sites>
 auto make_tet_entrance_surface(const tf::polygons<Policy> &polygons,
-                               double tolerance) {
+                               const Sites &sites, double tolerance) {
   using RealT = tf::coordinate_type<Policy>;
   tet_entrance_surface<Index, RealT, Int> surface;
   tet_entrance_workspace<Index, Int> work;
@@ -108,11 +116,15 @@ auto make_tet_entrance_surface(const tf::polygons<Policy> &polygons,
       }
       numbered[f][k] = at;
     }
-  surface.converter = make_tet_entrance_converter<Int>(
-      tf::transformed(
-          tf::aabb_from(tf::make_points(tf::make_indirect_range(ids, points))),
-          pose),
-      surface.input_bits);
+  const auto box =
+      tf::aabb_from(tf::make_points(tf::make_indirect_range(ids, points)));
+  if constexpr (std::is_same_v<Sites, tf::none_t>)
+    surface.converter = make_tet_entrance_converter<Int>(
+        tf::transformed(box, pose), surface.input_bits);
+  else
+    surface.converter = make_tet_entrance_converter<Int>(
+        tf::transformed(tf::aabb_union(box, tf::aabb_from(sites)), pose),
+        surface.input_bits);
   surface.points.allocate(ids.size());
   const auto place = [&surface, &ids](const auto &position) {
     tf::parallel_for_each(
@@ -161,6 +173,17 @@ auto make_tet_entrance_surface(const tf::polygons<Policy> &polygons,
       state(polygons.manifold_edge_link());
   } else
     made();
+  if constexpr (!std::is_same_v<Sites, tf::none_t>) {
+    const std::size_t first = surface.points.size();
+    surface.points.reallocate(first + sites.size());
+    tf::parallel_for_each(
+        tf::make_sequence_range(sites.size()),
+        [&surface, &sites, &pose, first](std::size_t i) {
+          surface.points[first + i] =
+              surface.converter(tf::transformed(sites[i], pose));
+        },
+        tf::checked);
+  }
   return surface;
 }
 

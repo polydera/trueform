@@ -12,6 +12,7 @@
  */
 #pragma once
 #include "../topology/cdt/dt3/recovery/tet_constraint_census.hpp"
+#include "../topology/cdt/dt3/refine/tet_refinement_census.hpp"
 #include "./tet_mesh_status.hpp"
 #include <cstddef>
 
@@ -63,6 +64,12 @@ namespace tf {
 /// the lattice reads negative. `negative_cells` counts the cells the region
 /// labeling winds negatively, which a surface wound inward encloses in place of
 /// a mesh.
+///
+/// `sites_welded` counts the caller's sites the build welded into a smaller
+/// site or a surface vertex, and `sites_outside` those standing in no kept
+/// cell; neither is a point of the mesh. `refinement` is the quality
+/// refinement's census, empty where the config asked for neither a `quality`
+/// bound nor a `size_factor`.
 struct tet_mesh_report {
   tet_mesh_status status = tet_mesh_status::meshed;
   std::size_t refused_segments = 0;
@@ -90,7 +97,10 @@ struct tet_mesh_report {
   std::size_t flat = 0;
   std::size_t inverted = 0;
   std::size_t negative_cells = 0;
+  std::size_t sites_welded = 0;
+  std::size_t sites_outside = 0;
   tf::topology::cdt::dt3::tet_constraint_census census;
+  tf::topology::cdt::dt3::tet_refinement_census refinement;
 };
 
 } // namespace tf

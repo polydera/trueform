@@ -24,7 +24,6 @@
 #include "../../topology/cdt/dt3/recovery/tet_crossing_pair.hpp"
 #include "../../topology/cdt/dt3/recovery/tet_segment_recovery.hpp"
 #include "../../topology/cdt/dt3/recovery/tet_stamps.hpp"
-#include "../../topology/cdt/dt3/recovery/tet_star_stamps.hpp"
 #include "../../topology/cdt/dt3/tet_owner_complex.hpp"
 #include "../../topology/cdt/dt3/tet_site_position.hpp"
 #include "../../topology/cdt/dt3/walk_straight_tet.hpp"
@@ -39,7 +38,7 @@ namespace tf::tetmesh {
 /// no identity of the drain names, retiring nowhere else; per slot a site's
 /// place in the cluster being collapsed (`0` none, `1` found, `2` reached), the
 /// sites found, the cluster in the order it is reached from its corner, the
-/// edges among it, a star, and the stamps of the reach and of the stars.
+/// edges among it, a star, and the stamps of the reach.
 /// An edge of the complex inside a corner's cluster, by its exact squared
 /// length on the lattice.
 template <typename Index, typename Coord> struct tet_corner_census_edge {
@@ -57,7 +56,6 @@ template <typename Index, typename Coord> struct tet_corner_census_scratch {
   tf::buffer<Index> star;
   tf::buffer<Index> flood;
   tf::topology::cdt::dt3::tet_stamps stamps;
-  tf::topology::cdt::dt3::tet_star_stamps star_stamps;
 };
 
 /// THE CENSUS'S CORNER CONVICTION: a face phase F refused with no
@@ -150,13 +148,13 @@ auto collapse_tet_steiner_corners(
             continue;
           order.push_back(c);
           place[std::size_t(c)] = 2;
-          dt3::open_tet_star_stamps(complex, scratch.star_stamps);
+          auto &star_stamps = dt3::open_tet_star_stamps(complex);
           for (std::size_t head = 0; head < order.size(); ++head) {
             const Index x = order[head];
             scratch.star.clear();
             dt3::gather_tet_star(complex, x,
                                  dt3::walk_straight_tet(owner, x, owner._hint),
-                                 scratch.star_stamps, scratch.star);
+                                 star_stamps, scratch.star);
             const auto px = dt3::tet_site_position(owner, x);
             for (auto at : scratch.star)
               for (auto y : complex.tets()[std::size_t(at)]) {

@@ -11,7 +11,6 @@
  * Author: Žiga Sajovic
  */
 #pragma once
-#include "../../core/algorithm/mask_to_map.hpp"
 #include "../../core/algorithm/parallel_for_each.hpp"
 #include "../../core/algorithm/sequenced_generate.hpp"
 #include "../../core/buffer.hpp"
@@ -21,6 +20,7 @@
 #include "../../topology/cdt/dt3/tet_aligned_position.hpp"
 #include "../../topology/cdt/dt3/tet_deep_lattice.hpp"
 #include "../../topology/cdt/dt3/tet_site_position.hpp"
+#include "./number_tet_sites_by_input.hpp"
 #include <cmath>
 #include <cstddef>
 
@@ -31,11 +31,14 @@ namespace tf::tetmesh {
 /// frame stands at `2^frame_bits` of the lattice `converter` maps back, a
 /// site below it at `2^(frame_bits + depth)`, its position aligned to its
 /// own depth as one integer and rounded once; `point_of` maps each site
-/// slot to its output point, `-1` for none.
+/// slot to its output point, `-1` for none, the used sites numbered by the
+/// input each stands for (@ref number_tet_sites_by_input) on the scratch
+/// `marks` and `by_input`.
 template <typename RealOut, typename Index, typename Owner, typename Keep,
           typename Converter>
 auto emit_tet_mesh(const Owner &owner, const Keep &keep, tf::buffer<char> &used,
                    const Converter &converter, int frame_bits,
+                   tf::buffer<char> &marks, tf::buffer<Index> &by_input,
                    tf::buffer<Index> &point_of)
     -> tf::tetrahedra_buffer<Index, RealOut> {
   const std::size_t n_finite = owner._n_finite;
@@ -50,8 +53,8 @@ auto emit_tet_mesh(const Owner &owner, const Keep &keep, tf::buffer<char> &used,
       tf::checked);
   const std::size_t n_sites = tf::topology::cdt::dt3::tet_site_count(owner);
   point_of.allocate(n_sites);
-  // the used sites numbered in site order: a prefix scan
-  const Index next = tf::mask_to_map(used, point_of, Index(-1));
+  const Index next =
+      number_tet_sites_by_input(owner, used, marks, by_input, point_of);
   auto &points = mesh.points_buffer();
   points.allocate(std::size_t(next));
   const RealOut unit = std::ldexp(RealOut(1), -frame_bits);

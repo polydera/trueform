@@ -87,6 +87,12 @@ auto build_tet_mesh_with_link(const tf::polygons_buffer<int, float, 3, 3> &mesh,
                               const tf::manifold_edge_link<int, 3> &link)
     -> double_tet_mesh_t;
 
+/// tf::make_tet_mesh of a float triangle mesh with `sites` beside its own
+/// points, emitted in double, compiled once.
+auto build_tet_mesh_with_sites(
+    const tf::polygons_buffer<int, float, 3, 3> &mesh,
+    const tf::points_buffer<float, 3> &sites) -> double_tet_mesh_t;
+
 /// tf::make_tet_mesh of a double triangle mesh, compiled once.
 auto build_tet_mesh(const tf::polygons_buffer<int, double, 3, 3> &mesh)
     -> double_tet_mesh_t;

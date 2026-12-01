@@ -21,3 +21,4 @@
 #include "./tetmesh/tet_mesh_index_map.hpp"        // IWYU pragma: export
 #include "./tetmesh/tet_mesh_report.hpp"           // IWYU pragma: export
 #include "./tetmesh/tet_mesh_status.hpp"           // IWYU pragma: export
+#include "./tetmesh/tet_mesh_surface.hpp"          // IWYU pragma: export

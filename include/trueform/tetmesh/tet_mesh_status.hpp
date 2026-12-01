@@ -36,7 +36,9 @@ enum class tet_mesh_status : std::uint8_t {
   capacity,       ///< The cells or sites outgrew the index type.
   open            ///< The recovered surface has a hole: a rim of free
                   ///< edges that hangs off no non-manifold attachment
-                  ///< (@ref tf::has_holes); no mesh is emitted.
+                  ///< (@ref tf::has_holes), read also where a constraint
+                  ///< refused and the input holds free edges; no mesh is
+                  ///< emitted.
                   ///< @ref tf::fill_holes closes a hole.
 };
 

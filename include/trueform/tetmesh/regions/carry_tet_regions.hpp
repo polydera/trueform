@@ -21,6 +21,7 @@
 #include "../../topology/cdt/dt3/tet_facet_is_protected.hpp"
 #include "../../topology/cdt/dt3/tet_state.hpp"
 #include "./tet_regions.hpp"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <limits>
@@ -32,56 +33,64 @@ namespace tf::tetmesh {
 /// The winding of a row no closure has reached yet.
 inline constexpr int unknown_winding = std::numeric_limits<int>::min();
 
-/// Carry `regions`, stated over the first `n_rows` rows of `owner` and its
-/// `n_finite` finite cells, across the flips written since, then publish the
-/// complex canonically and compact the regions with it, so a reader sees the
-/// cells by their rank and not by the restoration's writing order. A flip
-/// removes no protected facet, so a region keeps the union of its cells and a
-/// row a flip rewrote stays in its region; a row past `n_rows` lies in the
-/// region of every cell it meets on an unprotected facet, and takes that
-/// region and its winding from the first row below `n_rows` the closure over
-/// those facets reaches. Returns the finite rows no closure reaches, those of
-/// a region every row of which the flips replaced.
+/// Carry the winding of `regions` across the writes since it was stated, then
+/// publish the complex and compact the winding with it. THE PUBLISH IS THE
+/// CALLER'S STATEMENT: `Canonical` ranks the rows by their cells, which a
+/// later decision reading the complex in row order needs; without it the
+/// compaction keeps the rows' relative order and the cells stand in one order
+/// at every worker count — the rows a round writes being a function of the
+/// complex — without paying the rank, which is what a publish only the
+/// emission reads asks for. A row whose winding is stated
+/// keeps it, an infinite row reads the unbounded region's zero, and the closure
+/// reaches only the rows past the stated lane: a write crosses no protected
+/// facet, so such a row lies in the region of every cell it meets on an
+/// unprotected facet and takes its winding from the first stated one the
+/// closure over those facets reaches. A caller whose writes state the winding
+/// of every row they make (the refinement's rounds) leaves the closure nothing
+/// to reach; the restoration states only the finite cells it started from.
+/// Returns the live rows no closure reaches, those of a region every stated row
+/// of which the writes replaced. The labels are the labeling's own and are not
+/// carried.
 ///
-/// Every flip writes into at least two of the rows it reads, and only the
-/// 3-2 flip retires one, so a region keeps a row below `n_rows` unless a
-/// cascade of those retired its every original, and the region labeling states
-/// the winding again where one does.
-template <typename Owner>
+/// Every flip writes into at least two of the rows it reads, and only the 3-2
+/// flip retires one, so a region keeps a stated row unless a cascade of those
+/// retired its every original, and the region labeling states the winding again
+/// where one does.
+template <bool Canonical = true, typename Owner>
 auto carry_tet_regions(Owner &owner,
-                       tet_regions<typename Owner::index_type> &regions,
-                       std::size_t n_finite, std::size_t n_rows)
+                       tet_regions<typename Owner::index_type> &regions)
     -> std::size_t {
   using Index = typename Owner::index_type;
   using tf::topology::cdt::dt3::tet_state;
   const std::size_t rows = owner._corners.size();
-  tf::buffer<int> winding;
-  winding.allocate(rows);
-  regions.regions.reallocate(rows);
+  const std::size_t stated = std::min(rows, regions.winding.size());
+  auto &winding = regions.winding;
+  winding.reallocate(rows);
+  const auto known = [&owner, stated](std::size_t row) {
+    return row < stated || owner._corners[row][3] == Owner::infinite;
+  };
   tf::parallel_for_each(
-      tf::make_sequence_range(rows),
-      [&winding, &regions, n_finite, n_rows](std::size_t row) {
-        winding[row] = row < n_finite ? regions.winding[row]
-                       : row < n_rows ? 0
-                                      : unknown_winding;
+      tf::make_sequence_range(stated, rows),
+      [&owner, &winding](std::size_t row) {
+        winding[row] =
+            owner._corners[row][3] == Owner::infinite ? 0 : unknown_winding;
       },
       tf::checked);
-  // the rows past `n_rows` meeting a row below it seed the closure, in row
-  // order; the closure itself is a walk
+  // the rows past the stated lane meeting a known row seed the closure, in
+  // row order; the closure itself is a walk
   tf::buffer<Index> queue;
   tf::sequenced_generate(
-      tf::make_sequence_range(n_rows, rows), queue,
-      [&owner, &winding, &regions, n_rows](std::size_t row, auto &out) {
-        if (owner._states[row] == tet_state::dead)
+      tf::make_sequence_range(stated, rows), queue,
+      [&owner, &winding, &known](std::size_t row, auto &out) {
+        if (owner._states[row] == tet_state::dead ||
+            winding[row] != unknown_winding)
           return;
         for (std::size_t slot = 0; slot < 4; ++slot) {
           const auto beyond = std::size_t(owner._neighbors[row][slot]);
-          if (beyond >= n_rows ||
-              tf::topology::cdt::dt3::tet_facet_is_protected(owner, Index(row),
-                                                             slot))
+          if (!known(beyond) || tf::topology::cdt::dt3::tet_facet_is_protected(
+                                    owner, Index(row), slot))
             continue;
           winding[row] = winding[beyond];
-          regions.regions[row] = regions.regions[beyond];
           out.push_back(Index(row));
           return;
         }
@@ -91,19 +100,18 @@ auto carry_tet_regions(Owner &owner,
     const auto row = std::size_t(queue[head]);
     for (std::size_t slot = 0; slot < 4; ++slot) {
       const auto beyond = std::size_t(owner._neighbors[row][slot]);
-      if (beyond < n_rows || beyond >= rows ||
+      if (beyond < stated || beyond >= rows ||
           winding[beyond] != unknown_winding ||
           tf::topology::cdt::dt3::tet_facet_is_protected(owner, Index(row),
                                                          slot))
         continue;
       winding[beyond] = winding[row];
-      regions.regions[beyond] = regions.regions[row];
       queue.push_back(Index(beyond));
     }
   }
   using count_t = std::array<std::size_t, 1>;
   const std::size_t unreached = tf::reduce(
-      tf::make_sequence_range(n_rows, rows),
+      tf::make_sequence_range(stated, rows),
       [&owner, &winding](count_t sum, const auto &at) {
         if constexpr (std::is_same_v<std::decay_t<decltype(at)>, count_t>)
           sum[0] += at[0];
@@ -113,23 +121,20 @@ auto carry_tet_regions(Owner &owner,
         return sum;
       },
       count_t{0}, tf::checked)[0];
-  tf::topology::cdt::dt3::compact_tetrahedralization<true, true>(owner);
+  tf::topology::cdt::dt3::compact_tetrahedralization<true, Canonical>(owner);
   const std::size_t n_kept = owner._n_finite;
-  tf::buffer<Index> compacted;
-  compacted.allocate(owner._corners.size());
-  regions.winding.allocate(n_kept);
+  tf::buffer<int> compacted;
+  compacted.allocate(n_kept);
   tf::parallel_for_each(
       tf::make_sequence_range(rows),
-      [&owner, &regions, &winding, &compacted, n_kept](std::size_t row) {
+      [&owner, &winding, &compacted, n_kept](std::size_t row) {
         const Index to = owner._compaction[row];
-        if (to == Owner::none)
-          return;
-        compacted[std::size_t(to)] = regions.regions[row];
-        if (std::size_t(to) < n_kept)
-          regions.winding[std::size_t(to)] = winding[row];
+        if (to != Owner::none && std::size_t(to) < n_kept)
+          compacted[std::size_t(to)] = winding[row];
       },
       tf::checked);
-  std::swap(regions.regions, compacted);
+  std::swap(regions.winding, compacted);
+  regions.regions.clear();
   return unreached;
 }
 

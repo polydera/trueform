@@ -53,7 +53,8 @@ struct sp_side {
   sp_side() {
     const tf::core::std_vector<sp_pt> originals{
         sp_point(0, 0, 0), sp_point(1024, 0, 0), sp_point(700, 0, 0)};
-    identities.name_originals(originals, tf::core::std_vector<int>{0, 1, 2});
+    identities.name_originals(originals, tf::core::std_vector<int>{0, 1, 2},
+                              tf::core::std_vector<int>{0, 1, 2});
     tf::buffer<int> ids;
     identities.name_positions(
         tf::core::std_vector<sp_pt>{sp_point(513, 2, 0), sp_point(256, 5, 0),

@@ -23,11 +23,15 @@ namespace tf::tetmesh {
 /// its surface (@ref make_tet_entrance_surface) read on that lattice, as
 /// given and placed by the door under `tolerance`, every point standing at
 /// `2^frame_bits` of the lattice, the depth `tet_entrance_budget` leaves the
-/// split frames.
-template <typename Index, typename Int, typename Coord, typename Policy>
-auto make_tet_entrance(const tf::polygons<Policy> &polygons, double tolerance) {
+/// split frames. `sites`, the caller's points or `tf::none`, follow the
+/// surface's points.
+template <typename Index, typename Int, typename Coord, typename Policy,
+          typename Sites>
+auto make_tet_entrance(const tf::polygons<Policy> &polygons, const Sites &sites,
+                       double tolerance) {
   tet_entrance<Index, tf::coordinate_type<Policy>, Int, Coord> entrance{
-      make_tet_entrance_surface<Index, Int, Coord>(polygons, tolerance)};
+      make_tet_entrance_surface<Index, Int, Coord>(polygons, sites,
+                                                   tolerance)};
   entrance.frame_bits =
       tet_entrance_budget<Int, Coord>::width - entrance.surface.input_bits;
   return entrance;

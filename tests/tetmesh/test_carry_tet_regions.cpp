@@ -20,11 +20,13 @@
 #include <trueform/tetmesh/regions/wind_tet_regions.hpp>
 #include <trueform/topology/cdt/dt3/build_tetrahedralization.hpp>
 #include <trueform/topology/cdt/dt3/check_tetrahedralization_validity.hpp>
-#include <trueform/topology/cdt/dt3/protect_tet_facets.hpp>
+#include <trueform/topology/cdt/dt3/hold_tet_facet.hpp>
+#include <trueform/topology/cdt/dt3/locate_tet_facet.hpp>
 #include <trueform/topology/cdt/dt3/publish_tetrahedralization.hpp>
 #include <trueform/topology/cdt/dt3/tet_state.hpp>
 #include <trueform/topology/cdt/dt3/tetrahedralization_owner.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -60,11 +62,16 @@ auto cry_build(cry_owner_t &owner) -> bool {
   const auto slot = owner._index_map.f();
   const auto faces = cry_faces();
   for (std::size_t f = 0; f < faces.size(); ++f) {
-    const std::array<int, 3> facet{slot[std::size_t(faces[f][0])],
-                                   slot[std::size_t(faces[f][1])],
-                                   slot[std::size_t(faces[f][2])]};
-    const std::vector<std::array<int, 3>> one{facet};
-    tf::topology::cdt::dt3::protect_tet_facets(owner, one, int(f));
+    std::array<int, 3> facet{slot[std::size_t(faces[f][0])],
+                             slot[std::size_t(faces[f][1])],
+                             slot[std::size_t(faces[f][2])]};
+    std::sort(facet.begin(), facet.end());
+    tf::topology::cdt::dt3::tet_edge_star<int> star;
+    const int ticket =
+        tf::topology::cdt::dt3::locate_tet_facet(owner, facet, star);
+    if (ticket == cry_owner_t::none)
+      return false;
+    tf::topology::cdt::dt3::hold_tet_facet(owner, ticket, int(f));
   }
   return true;
 }
@@ -87,11 +94,11 @@ TEST_CASE("carry_tet_regions: a region that kept no row is labeled again",
   // The branch fires where a kept region holds no row below the restoration's
   // first, so the closure over unprotected facets reaches none of its cells.
   // No surface of the corpus and no five-site sweep reaches that through
-  // flips, so the state is stated through the carry's own parameters: the
-  // rows the regions cover and the rows it was stated over are the carry's
-  // two counts, and passing both as zero says every row of every region is
-  // one the flips wrote. The complex is the one the phases publish, built
-  // and protected through the owner-level calls alone.
+  // flips, so the state is stated through the carry's own law: the stated
+  // winding lane is the rows the carry keeps, and an empty lane says every
+  // row of every region is one the writes made. The complex is the one the
+  // phases publish, built and protected through the owner-level calls
+  // alone.
   namespace dt3 = tf::topology::cdt::dt3;
   cry_owner_t forced, plain;
   REQUIRE(cry_build(forced));
@@ -115,18 +122,17 @@ TEST_CASE("carry_tet_regions: a region that kept no row is labeled again",
   tf::tetmesh::tet_regions<int> carried;
   tf::tetmesh::wind_tet_regions(plain, covering, carried);
   REQUIRE(carried.consistent);
-  const std::size_t unreached_plain = tf::tetmesh::carry_tet_regions(
-      plain, carried, std::size_t(plain._n_finite),
-      std::size_t(plain._corners.size()));
+  const std::size_t unreached_plain =
+      tf::tetmesh::carry_tet_regions(plain, carried);
   CHECK(unreached_plain == 0);
 
-  // (a) the branch is taken: no row carries a winding, so the carry reaches
-  // none of the live rows and hands them back
+  // (a) the branch is taken: no row carries a winding, so the closure from
+  // the unbounded region reaches none of the kept rows and hands them back
   tf::tetmesh::tet_regions<int> lost;
   tf::tetmesh::wind_tet_regions(forced, covering, lost);
   REQUIRE(lost.consistent);
-  const std::size_t unreached = tf::tetmesh::carry_tet_regions(
-      forced, lost, std::size_t(0), std::size_t(0));
+  lost.winding.clear();
+  const std::size_t unreached = tf::tetmesh::carry_tet_regions(forced, lost);
   CHECK(unreached > 0);
 
   // (b) the region labeling states the winding again, cell for cell

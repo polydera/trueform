@@ -857,24 +857,35 @@ TEST_CASE("make_tet_mesh: the placement a solid takes is one at every worker "
 TEST_CASE("make_tet_mesh: the cells a solid publishes stand in their rank",
           "[tetmesh][restore]") {
   // The restoration's flips write past the rows the region labeling read, and
-  // the complex is published canonically after it, so the cells follow their
-  // sorted corners and each is read from its smallest — the order the
-  // tetrahedralizer states, whatever rows the flips stood in.
+  // the complex is published canonically after it, in the rank of the cells'
+  // site slots, so the cells follow the cells alone, whatever rows the flips
+  // stood in: one order at every worker count, each cell once. The output
+  // numbers its points by input, not by slot, so the rank is read as that
+  // one order rather than on the emitted corners.
   const auto sphere = tf::make_sphere_mesh<int>(1.0f, 10, 14);
-  const auto result = tf::test::build_tet_mesh(sphere);
-  REQUIRE(std::get<1>(result).status == tf::tet_mesh_status::meshed);
-  std::array<int, 4> previous{-1, -1, -1, -1};
-  std::size_t read = 0;
-  for (const auto &tet : std::get<0>(result).tetras()) {
-    std::array<int, 4> key{tet[0], tet[1], tet[2], tet[3]};
-    CHECK(key[0] == *std::min_element(key.begin(), key.end()));
-    std::sort(key.begin(), key.end());
-    if (read)
-      CHECK_FALSE(key < previous);
-    previous = key;
-    ++read;
+  const std::size_t workers = tf::test::machine_workers();
+  std::vector<std::array<int, 4>> first;
+  for (const std::size_t width : tf::test::worker_ladder({1, workers})) {
+    tbb::task_arena arena(static_cast<int>(width));
+    const auto result =
+        arena.execute([&] { return tf::test::build_tet_mesh(sphere); });
+    REQUIRE(std::get<1>(result).status == tf::tet_mesh_status::meshed);
+    std::vector<std::array<int, 4>> cells, keys;
+    for (const auto &tet : std::get<0>(result).tetras()) {
+      std::array<int, 4> key{tet[0], tet[1], tet[2], tet[3]};
+      cells.push_back(key);
+      std::sort(key.begin(), key.end());
+      keys.push_back(key);
+    }
+    REQUIRE(!cells.empty());
+    std::sort(keys.begin(), keys.end());
+    CHECK(std::adjacent_find(keys.begin(), keys.end()) == keys.end());
+    if (first.empty()) {
+      first = cells;
+      continue;
+    }
+    CHECK(cells == first);
   }
-  CHECK(read > 0);
 }
 
 TEST_CASE("make_tet_mesh: a densely rewritten solid restores before its faces",

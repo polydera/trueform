@@ -8,6 +8,7 @@
 
 #include "tetmesh_builders.hpp"
 
+#include <trueform/core/none.hpp>
 #include <trueform/core/polygons.hpp>
 #include <trueform/tetmesh/entrance/make_tet_entrance.hpp>
 
@@ -20,7 +21,7 @@ auto build_tet_entrance(const tf::points_buffer<float, 3> &points,
     -> float_tet_entrance_t {
   const auto polygons = tf::make_polygons(faces, points.points());
   return tf::tetmesh::make_tet_entrance<int, tf::exact::int32, std::int64_t>(
-      polygons, 0.0);
+      polygons, tf::none, 0.0);
 }
 
 } // namespace tf::test

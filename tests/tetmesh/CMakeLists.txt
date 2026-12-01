@@ -9,6 +9,9 @@ add_executable(trueform_tetmesh_tests
   test_tet_mesh_api.cpp
   test_tet_mesh_boxes.cpp
   test_tet_mesh_covers.cpp
+  test_tet_mesh_refinement.cpp
+  test_tet_mesh_sites.cpp
+  test_tet_mesh_stress.cpp
   test_tet_weld_entrants.cpp
   test_tet_identity_authority.cpp
 )

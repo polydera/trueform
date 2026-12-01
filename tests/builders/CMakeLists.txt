@@ -23,6 +23,7 @@ add_library(trueform_test_builders STATIC
   tetmesh_entrance_float.cpp
   tetmesh_float_default.cpp
   tetmesh_float_framed.cpp
+  tetmesh_float_sites.cpp
   tetmesh_float_link.cpp
   tetmesh_float_tagged.cpp
   tetmesh_float_tree.cpp

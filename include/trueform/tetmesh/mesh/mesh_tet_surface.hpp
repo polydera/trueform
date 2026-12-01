@@ -11,7 +11,9 @@
  * Author: Žiga Sajovic
  */
 #pragma once
+#include "../../core/coordinate_dims.hpp"
 #include "../../core/coordinate_type.hpp"
+#include "../../core/none.hpp"
 #include "../../core/polygons.hpp"
 #include "../../core/resolved_output_real.hpp"
 #include "../../core/return_report.hpp"
@@ -30,10 +32,12 @@ namespace tf::tetmesh {
 /// its precision, restricted to `Int` when stated: its entrance
 /// (@ref make_tet_entrance), its planes pooled under `config.tolerance`, then
 /// the mesher under `config` (@ref mesh_tet_entrance), emitted in
-/// `OutputCoordinateType` with what `ReportTag` and `ReturnTag` ask.
+/// `OutputCoordinateType` with what `ReportTag` and `ReturnTag` ask. `sites`,
+/// the caller's points in the surface's coordinates or `tf::none`, are sites
+/// of the build beside the surface's own.
 template <typename Int, typename OutputCoordinateType, typename Policy,
-          typename ReportTag, typename ReturnTag>
-auto mesh_tet_surface(const tf::polygons<Policy> &polygons,
+          typename Sites, typename ReportTag, typename ReturnTag>
+auto mesh_tet_surface(const tf::polygons<Policy> &polygons, const Sites &sites,
                       const tf::tet_mesh_config &config, ReportTag report_tag,
                       ReturnTag tag) {
   using RealT = tf::coordinate_type<Policy>;
@@ -45,6 +49,10 @@ auto mesh_tet_surface(const tf::polygons<Policy> &polygons,
                 "no rung's lattice holds the input's precision");
   static_assert(tf::static_size_v<decltype(polygons.faces()[0])> == 3,
                 "a tet mesh is made of a triangle mesh");
+  if constexpr (!std::is_same_v<Sites, tf::none_t>)
+    static_assert(std::is_same_v<tf::coordinate_type<Sites>, RealT> &&
+                      tf::coordinate_dims_v<Sites> == 3,
+                  "the sites are points in the surface's coordinates");
   using Index = std::decay_t<decltype(polygons.faces()[0][0])>;
   using types = tet_entrance_rung_types<home ? 0 : 1>;
   tf::tet_mesh_report report;
@@ -55,9 +63,10 @@ auto mesh_tet_surface(const tf::polygons<Policy> &polygons,
   }
   report.rung = home ? 0 : 1;
   return mesh_tet_entrance<RealOut>(
-      polygons,
+      polygons, sites,
       make_tet_entrance<Index, typename types::int_type,
-                        typename types::coord_type>(polygons, config.tolerance),
+                        typename types::coord_type>(polygons, sites,
+                                                    config.tolerance),
       report, config, report_tag, tag);
 }
 

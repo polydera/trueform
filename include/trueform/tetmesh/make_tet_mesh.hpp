@@ -12,6 +12,7 @@
  */
 #pragma once
 #include "../core/none.hpp"
+#include "../core/points.hpp"
 #include "../core/polygons.hpp"
 #include "../core/return_report.hpp"
 #include "../reindex/return_index_map.hpp"
@@ -69,7 +70,7 @@ template <typename Int = tf::none_t, typename OutputCoordinateType = double,
 auto make_tet_mesh(const tf::polygons<Policy> &polygons,
                    const tf::tet_mesh_config &config = {}) {
   return tf::tetmesh::mesh_tet_surface<Int, OutputCoordinateType>(
-      polygons, config, tf::none, tf::none);
+      polygons, tf::none, config, tf::none, tf::none);
 }
 
 /// @ingroup tetmesh
@@ -81,7 +82,7 @@ auto make_tet_mesh(const tf::polygons<Policy> &polygons,
                    const tf::tet_mesh_config &config,
                    tf::return_index_map_t tag) {
   return tf::tetmesh::mesh_tet_surface<Int, OutputCoordinateType>(
-      polygons, config, tf::none, tag);
+      polygons, tf::none, config, tf::none, tag);
 }
 
 /// @ingroup tetmesh
@@ -103,7 +104,7 @@ auto make_tet_mesh(const tf::polygons<Policy> &polygons,
                    const tf::tet_mesh_config &config,
                    tf::return_report_t report) {
   return tf::tetmesh::mesh_tet_surface<Int, OutputCoordinateType>(
-      polygons, config, report, tf::none);
+      polygons, tf::none, config, report, tf::none);
 }
 
 /// @ingroup tetmesh
@@ -125,7 +126,7 @@ auto make_tet_mesh(const tf::polygons<Policy> &polygons,
                    const tf::tet_mesh_config &config,
                    tf::return_report_t report, tf::return_index_map_t tag) {
   return tf::tetmesh::mesh_tet_surface<Int, OutputCoordinateType>(
-      polygons, config, report, tag);
+      polygons, tf::none, config, report, tag);
 }
 
 /// @ingroup tetmesh
@@ -136,6 +137,99 @@ auto make_tet_mesh(const tf::polygons<Policy> &polygons,
                    tf::return_report_t report, tf::return_index_map_t tag) {
   return make_tet_mesh<Int, OutputCoordinateType>(
       polygons, tf::tet_mesh_config{}, report, tag);
+}
+
+/// @ingroup tetmesh
+/// @brief Tetrahedralize the solid a closed surface winds, with `points` as
+///        sites of the mesh beside the surface's own.
+///
+/// `points` are in the surface's coordinate type and space, a tagged frame
+/// placing them as it places the surface, and the lattice is fitted to the
+/// box of both. A site is a vertex of the mesh wherever it stands: inside the
+/// solid it is a cell corner, on an edge or a face of the surface it splits
+/// that edge or face's cover. The order of the output points is not part of
+/// the contract: the index map's sites and face maps name them. A site
+/// coinciding with another site or a surface vertex welds into the smaller
+/// one and a site in no kept cell is no point;
+/// @ref tf::tet_mesh_index_map::sites names each site's point, `-1` for
+/// those, and @ref tf::tet_mesh_report counts both (`sites_welded`,
+/// `sites_outside`). The overloads follow the ones without sites.
+template <typename Int = tf::none_t, typename OutputCoordinateType = double,
+          typename Policy, typename PointsPolicy>
+auto make_tet_mesh(const tf::polygons<Policy> &polygons,
+                   const tf::points<PointsPolicy> &points,
+                   const tf::tet_mesh_config &config = {}) {
+  return tf::tetmesh::mesh_tet_surface<Int, OutputCoordinateType>(
+      polygons, points, config, tf::none, tf::none);
+}
+
+/// @ingroup tetmesh
+/// @overload
+template <typename Int = tf::none_t, typename OutputCoordinateType = double,
+          typename Policy, typename PointsPolicy>
+auto make_tet_mesh(const tf::polygons<Policy> &polygons,
+                   const tf::points<PointsPolicy> &points,
+                   const tf::tet_mesh_config &config,
+                   tf::return_index_map_t tag) {
+  return tf::tetmesh::mesh_tet_surface<Int, OutputCoordinateType>(
+      polygons, points, config, tf::none, tag);
+}
+
+/// @ingroup tetmesh
+/// @overload
+template <typename Int = tf::none_t, typename OutputCoordinateType = double,
+          typename Policy, typename PointsPolicy>
+auto make_tet_mesh(const tf::polygons<Policy> &polygons,
+                   const tf::points<PointsPolicy> &points,
+                   tf::return_index_map_t tag) {
+  return make_tet_mesh<Int, OutputCoordinateType>(
+      polygons, points, tf::tet_mesh_config{}, tag);
+}
+
+/// @ingroup tetmesh
+/// @overload
+template <typename Int = tf::none_t, typename OutputCoordinateType = double,
+          typename Policy, typename PointsPolicy>
+auto make_tet_mesh(const tf::polygons<Policy> &polygons,
+                   const tf::points<PointsPolicy> &points,
+                   const tf::tet_mesh_config &config,
+                   tf::return_report_t report) {
+  return tf::tetmesh::mesh_tet_surface<Int, OutputCoordinateType>(
+      polygons, points, config, report, tf::none);
+}
+
+/// @ingroup tetmesh
+/// @overload
+template <typename Int = tf::none_t, typename OutputCoordinateType = double,
+          typename Policy, typename PointsPolicy>
+auto make_tet_mesh(const tf::polygons<Policy> &polygons,
+                   const tf::points<PointsPolicy> &points,
+                   tf::return_report_t report) {
+  return make_tet_mesh<Int, OutputCoordinateType>(
+      polygons, points, tf::tet_mesh_config{}, report);
+}
+
+/// @ingroup tetmesh
+/// @overload
+template <typename Int = tf::none_t, typename OutputCoordinateType = double,
+          typename Policy, typename PointsPolicy>
+auto make_tet_mesh(const tf::polygons<Policy> &polygons,
+                   const tf::points<PointsPolicy> &points,
+                   const tf::tet_mesh_config &config,
+                   tf::return_report_t report, tf::return_index_map_t tag) {
+  return tf::tetmesh::mesh_tet_surface<Int, OutputCoordinateType>(
+      polygons, points, config, report, tag);
+}
+
+/// @ingroup tetmesh
+/// @overload
+template <typename Int = tf::none_t, typename OutputCoordinateType = double,
+          typename Policy, typename PointsPolicy>
+auto make_tet_mesh(const tf::polygons<Policy> &polygons,
+                   const tf::points<PointsPolicy> &points,
+                   tf::return_report_t report, tf::return_index_map_t tag) {
+  return make_tet_mesh<Int, OutputCoordinateType>(
+      polygons, points, tf::tet_mesh_config{}, report, tag);
 }
 
 } // namespace tf
