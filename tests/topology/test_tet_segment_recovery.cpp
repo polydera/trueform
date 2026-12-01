@@ -32,7 +32,6 @@
 #include <trueform/topology/cdt/dt3/check_tetrahedralization_validity.hpp>
 #include <trueform/topology/cdt/dt3/compact_tet_dead_rows.hpp>
 #include <trueform/topology/cdt/dt3/compact_tetrahedralization.hpp>
-#include <trueform/topology/cdt/dt3/protect_tet_facets.hpp>
 #include <trueform/topology/cdt/dt3/publish_tetrahedralization.hpp>
 #include <trueform/topology/cdt/dt3/recovery/for_each_tet_chain_piece.hpp>
 #include <trueform/topology/cdt/dt3/recovery/recover_tet_segments.hpp>
@@ -322,8 +321,8 @@ TEST_CASE("tet segments: a 65k cloud refuses at a shallow depth and keeps "
   const auto segments = seg_long_segments(shallow, 9201, 32);
   seg_recovery recovery;
   REQUIRE(seg_recover(shallow, segments, 4, recovery));
-  REQUIRE(tf::topology::cdt::dt3::check_tetrahedralization_validity(
-      shallow_owner));
+  REQUIRE(
+      tf::topology::cdt::dt3::check_tetrahedralization_validity(shallow_owner));
   std::size_t refused = 0;
   for (std::size_t s = 0; s < segments.size(); ++s) {
     CHECK((recovery.status[s] == seg_status::recovered ||
@@ -463,10 +462,11 @@ TEST_CASE("tet segments: recovery on a parallel-built source is one stream "
 TEST_CASE("tet segments: wide lattice sites recover, their splits at exact "
           "midpoints",
           "[topology][delaunay3][segments]") {
-  using wide_owner_t = tf::topology::cdt::dt3::tetrahedralization_owner<
-      int, std::int64_t, std::int64_t>;
-  using wide_dt =
-      tf::topology::cdt::dt3::tet_owner_complex<false, wide_owner_t, tf::none_t>;
+  using wide_owner_t =
+      tf::topology::cdt::dt3::tetrahedralization_owner<int, std::int64_t,
+                                                       std::int64_t>;
+  using wide_dt = tf::topology::cdt::dt3::tet_owner_complex<false, wide_owner_t,
+                                                            tf::none_t>;
   const std::int64_t reach = std::int64_t(1) << 50;
   const std::vector<std::int64_t> flat{
       -reach, 0, 0,     reach,        0, 0,      0,          0, 1024, 0, 0,
@@ -478,8 +478,7 @@ TEST_CASE("tet segments: wide lattice sites recover, their splits at exact "
   const auto f = dt.index_map().f();
   const std::vector<std::array<int, 2>> segments{{f[0], f[1]}};
   tf::topology::cdt::dt3::tet_segment_recovery<int, std::int64_t> recovery;
-  REQUIRE(
-      seg_recover(dt, segments, 4, recovery));
+  REQUIRE(seg_recover(dt, segments, 4, recovery));
   REQUIRE(tf::topology::cdt::dt3::check_tetrahedralization_validity(owner));
   REQUIRE(recovery.status[0] == seg_status::recovered);
   const auto chain = seg_chain_of(recovery, 0, 4);
@@ -610,7 +609,6 @@ TEST_CASE("tet segments: the filtered on-segment test agrees with its exact "
   using wide = tf::exact::meta<tf::exact::int64>::T1;
   seg_check_on_segment<tf::exact::int64, wide>(9502, wide(1) << 60);
 }
-
 
 TEST_CASE("tet segments: a walk that spends its turns refuses the segment",
           "[topology][delaunay3][segments]") {

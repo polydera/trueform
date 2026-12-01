@@ -13,8 +13,9 @@
 #pragma once
 #include "../../../../core/buffer.hpp"
 #include "../../../../core/offset_block_buffer.hpp"
-#include "./tet_facet_segment_scratch.hpp"
+#include "../refine/tet_site_blocks.hpp"
 #include "./regions/tet_patch_tables.hpp"
+#include "./tet_facet_segment_scratch.hpp"
 #include "./tet_segment_recovery.hpp"
 #include "./tet_site_segments.hpp"
 #include <array>
@@ -33,7 +34,9 @@ namespace tf::topology::cdt::dt3 {
 /// three above walks on (@ref state_tet_facet_segments); and `rim_faces`,
 /// per segment the live faces whose rim runs along it, counted over the
 /// faces below `rim_counted` (@ref retire_tet_segments); they live the
-/// build, each retirement a diff on them.
+/// build, each retirement a diff on them. `restore_blocks`, `restore_ids`
+/// and `restore_patches` are the sites' blocks a restoration runs its
+/// regions on where the phase holds none (@ref recover_tet_segment_phase).
 template <typename Index, typename Coord> struct tet_segment_phase {
   tf::buffer<std::array<Index, 2>> segments;
   tet_site_segments<Index> segment_sites;
@@ -44,6 +47,9 @@ template <typename Index, typename Coord> struct tet_segment_phase {
   tet_segment_recovery<Index, Coord> segment;
   tet_facet_segment_scratch<Index> facet_segments;
   tf::buffer<Index> rim_faces;
+  tet_site_blocks<Index, Coord> restore_blocks;
+  tf::buffer<Index> restore_ids;
+  tf::buffer<Index> restore_patches;
   std::size_t rim_counted = 0;
 };
 

@@ -17,10 +17,12 @@
 namespace tf::topology::cdt::dt3 {
 
 /// What constraint recovery did: the rounds phase S ran, the splits its
-/// corner shells proposed and the segments it refused, the edges its
+/// corner shells proposed and the segments it refused, those refused in the
+/// plane of a protected facet (@ref recover_tet_segments), the edges its
 /// restorations left not locally Delaunay, every face route of phase F, and
 /// the segment rows flips recovered without and with the full search, the
-/// rows that split, and the rings a hull cell kept from flipping; and the
+/// rows that split, the rings a hull cell kept from flipping, and the
+/// removals whose flip search spent its budget (@ref flip_tet_ring); and the
 /// facets the drains retired, those holding a traced triangle and those a
 /// split beyond reached (@ref tf::tetmesh::cut_tet_pairs), and the recovered
 /// segments a drain's sites took an edge of, recovered again
@@ -43,6 +45,7 @@ struct tet_constraint_census {
   std::size_t shell_splits = 0;
   std::size_t segments_refused = 0;
   std::size_t segments_capped = 0;
+  std::size_t segments_coplanar = 0;
   std::size_t region_tasks = 0;
   std::size_t region_deferred = 0;
   std::size_t unrestored_facets = 0;
@@ -51,6 +54,7 @@ struct tet_constraint_census {
   std::size_t search_recovered = 0;
   std::size_t split_rows = 0;
   std::size_t hull_barred = 0;
+  std::size_t search_capped = 0;
   bool restored_before_faces = false;
   std::size_t retired_crossing = 0;
   std::size_t retired_neighbour = 0;

@@ -29,10 +29,10 @@ auto tet_subsegment_stands(const DT &dt, Index k,
   const auto &row = recovery.subsegments[std::size_t(k)];
   auto &star = recovery.flips.star.cells;
   star.clear();
-  open_tet_star_stamps(dt, recovery.flips.star_stamps);
+  auto &stamps = open_tet_star_stamps(dt);
   bool ticketed = false;
   gather_tet_star(dt, row.a, enter_tet_site_star(dt, row.a, row.hint, ticketed),
-                  recovery.flips.star_stamps, star);
+                  stamps, star);
   const auto cells = dt.tets();
   for (auto cell : star)
     for (auto corner : cells[std::size_t(cell)])

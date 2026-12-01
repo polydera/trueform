@@ -12,8 +12,8 @@
  */
 #pragma once
 #include "../../../../core/algorithm/parallel_for_each.hpp"
-#include "../../../../core/checked.hpp"
 #include "../../../../core/buffer.hpp"
+#include "../../../../core/checked.hpp"
 #include "../../../../core/views/sequence_range.hpp"
 #include "../../../../exact/meta.hpp"
 #include "../reclaim_tet_dead_rows.hpp"
@@ -25,8 +25,8 @@
 #include "./propose_tet_crossing_splits.hpp"
 #include "./propose_tet_subsegment_split.hpp"
 #include "./read_tet_subsegments.hpp"
-#include "./regions/run_tet_region_round.hpp"
 #include "./recover_tet_edge_by_flips.hpp"
+#include "./regions/run_tet_region_round.hpp"
 #include "./settle_tet_split_sites.hpp"
 #include "./state_dirty_tet_subsegments.hpp"
 #include "./tet_crossing_pair.hpp"
@@ -34,6 +34,7 @@
 #include "./tet_refusing_cut.hpp"
 #include "./tet_segment_recovery.hpp"
 #include "./tet_segment_status.hpp"
+#include "./tet_subsegment_on_protected_plane.hpp"
 #include "./tet_subsegment_query.hpp"
 #include <algorithm>
 #include <array>
@@ -51,11 +52,12 @@ namespace tf::topology::cdt::dt3 {
 /// as a stall and the third stall freeing the level for one last round; the
 /// dead rows the flips leave are reclaimed between rows
 /// (@ref reclaim_tet_dead_rows), so a round's memory is its live rows and
-/// what it wrote since, whatever its level. A row whose walk meets another segment's piece crossing it is split at the
-/// crossing on its own frame and the piece at the same site, one site both
-/// chains share (@ref propose_tet_crossing_splits), at that walk; a crossing
-/// its frame cannot place, and a protected facet the walk meets the row
-/// piercing, is a crossing no flip removes: it is handed to `cut` there
+/// what it wrote since, whatever its level. A row whose walk meets another
+/// segment's piece crossing it is split at the crossing on its own frame and
+/// the piece at the same site, one site both chains share (@ref
+/// propose_tet_crossing_splits), at that walk; a crossing its frame cannot
+/// place, and a protected facet the walk meets the row piercing, is a crossing
+/// no flip removes: it is handed to `cut` there
 /// (@ref tet_crossing_pair), which states its resolution and the rows it made
 /// due into `recovery.due` and answers whether it cut; the rows due join the
 /// rows missing, and a crossing it does not cut refuses the segment as `depth`,
@@ -66,6 +68,12 @@ namespace tf::topology::cdt::dt3 {
 /// and appended one at a time (@ref settle_tet_split_sites, @ref
 /// append_tet_segment_splits), its halves joining the rows due, so a split is
 /// followed by the flips that recover its halves before another is made.
+/// A ROW THAT NAMES NOTHING AND LIES IN A PROTECTED PLANE IS REFUSED: a row
+/// whose walks named no site, crossing or pierced facet, and whose ends hold
+/// a protected facet in whose plane the other end stands
+/// (@ref tet_subsegment_on_protected_plane), refuses its segment as `depth`
+/// unsplit, since every half of it stands in that plane again and the splits
+/// would only run to the depth.
 /// A FLIP ROUND RUNS ITS REGIONS FIRST where the phase asked for them
 /// (@ref run_tet_region_round): each region takes the rows whose first end
 /// stands in it, in the queue's order, and a row the admission stopped is
@@ -133,8 +141,7 @@ auto recover_tet_segments(DT &dt, const Segments &segments,
   const auto try_flips_on = [&owner, &rows, &is_segment](
                                 tet_flip_scratch<Index> &scratch, Index k,
                                 bool fullsearch, Index &on,
-                                std::array<Index, 2> &crossed,
-                                Index &pierced) {
+                                std::array<Index, 2> &crossed, Index &pierced) {
     const auto &row = rows[std::size_t(k)];
     Index found = Index(-1);
     std::array<Index, 2> met{Index(-1), Index(-1)};
@@ -194,9 +201,9 @@ auto recover_tet_segments(DT &dt, const Segments &segments,
     next.clear();
     if (!fullsearch && !split &&
         run_tet_region_round(owner, partition, recovery.site_patches,
-                             missing.size(), tet_region_pool_rows,
-                             anchor_of, scratch, recovery.round_work,
-                             flip_task, recovery.region_left, scratch)) {
+                             missing.size(), tet_region_pool_rows, anchor_of,
+                             scratch, recovery.round_work, flip_task,
+                             recovery.region_left, scratch)) {
       recovery.region_tasks += missing.size();
       recovery.region_deferred += recovery.region_left.size();
       recovery.flip_recovered += missing.size() - recovery.region_left.size();
@@ -235,13 +242,14 @@ auto recover_tet_segments(DT &dt, const Segments &segments,
         ++recovery.passes_capped;
         continue;
       }
-      const Index across = crossed[0] != Index(-1)
-                               ? tet_piece_segment(recovery, crossed[0], crossed[1])
-                               : Index(-1);
+      const Index across =
+          crossed[0] != Index(-1)
+              ? tet_piece_segment(recovery, crossed[0], crossed[1])
+              : Index(-1);
       if (across != Index(-1) && across != row.segment) {
         recovery.splits.clear();
-        if (propose_tet_crossing_splits<Int>(owner, recovery, k, crossed,
-                                             step, recovery.splits)) {
+        if (propose_tet_crossing_splits<Int>(owner, recovery, k, crossed, step,
+                                             recovery.splits)) {
           recovery.crossing_rows += 2;
           std::swap(recovery.splits, recovery.statement);
           realize();
@@ -255,8 +263,10 @@ auto recover_tet_segments(DT &dt, const Segments &segments,
           pierced != Index(-1)) {
         recovery.due.rows.clear();
         recovery.due.faces.clear();
-        if (cut(tet_crossing_pair<Index>{
-                    row.segment, Index(-1),
+        if (cut(
+                tet_crossing_pair<Index>{
+                    row.segment,
+                    Index(-1),
                     {across != row.segment ? across : Index(-1), pierced}},
                 recovery.due)) {
           for (auto due : recovery.due.rows)
@@ -272,6 +282,13 @@ auto recover_tet_segments(DT &dt, const Segments &segments,
         continue;
       }
       row.hint = owner._site_cells.load(std::size_t(row.a));
+      if (on == Index(-1) &&
+          tet_subsegment_on_protected_plane(dt, k, recovery)) {
+        recovery.status[segment] = tet_segment_status::depth;
+        recovery.rounds[segment] = step;
+        ++recovery.coplanar;
+        continue;
+      }
       query.on = on;
       query.hint = row.hint;
       query.encroacher = Index(-1);

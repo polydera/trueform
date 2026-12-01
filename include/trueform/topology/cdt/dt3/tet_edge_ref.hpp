@@ -26,8 +26,7 @@ namespace tf::topology::cdt::dt3 {
 /// choice of two slots: [b, c, a, d] is @ref tet_edge_turn, [c, a, b, d]
 /// @ref tet_edge_turn_back, [b, a, d, c] @ref tet_edge_sym, [c, b, d, a]
 /// @ref tet_edge_turn_sym, [a, c, d, b] @ref tet_edge_turn_back_sym,
-/// [c, d, a, b] @ref tet_edge_apex_oppo, [d, c, b, a]
-/// @ref tet_edge_oppo_apex, [b, a, c, e] across the facet a b c
+/// [b, a, c, e] across the facet a b c
 /// @ref tet_edge_across, and [a, b, d, x], the next cell about a b in
 /// right-hand order about a -> b, @ref tet_edge_next. A hull cell is an
 /// edge's cell like any other, its `infinite` corner the apex or the oppo.
@@ -69,8 +68,7 @@ auto tet_edge_turn_back(const tet_edge_ref<Index> &edge)
 }
 
 template <typename Index>
-auto tet_edge_turn_sym(const tet_edge_ref<Index> &edge)
-    -> tet_edge_ref<Index> {
+auto tet_edge_turn_sym(const tet_edge_ref<Index> &edge) -> tet_edge_ref<Index> {
   return {edge.cell, tet_edge_apex(edge), edge.b};
 }
 
@@ -78,18 +76,6 @@ template <typename Index>
 auto tet_edge_turn_back_sym(const tet_edge_ref<Index> &edge)
     -> tet_edge_ref<Index> {
   return {edge.cell, edge.a, tet_edge_apex(edge)};
-}
-
-template <typename Index>
-auto tet_edge_apex_oppo(const tet_edge_ref<Index> &edge)
-    -> tet_edge_ref<Index> {
-  return {edge.cell, tet_edge_apex(edge), tet_edge_oppo(edge)};
-}
-
-template <typename Index>
-auto tet_edge_oppo_apex(const tet_edge_ref<Index> &edge)
-    -> tet_edge_ref<Index> {
-  return {edge.cell, tet_edge_oppo(edge), tet_edge_apex(edge)};
 }
 
 /// The edge from `a` to `b` in `cell`, both corners of it.

@@ -26,8 +26,8 @@
 #include "../../../../exact/projection_axes.hpp"
 #include "../find_tet_edge.hpp"
 #include "../hold_tet_facet.hpp"
-#include "./regions/run_tet_region_round.hpp"
 #include "../mark_tet_written_rows.hpp"
+#include "../merge_tet_shared_owners.hpp"
 #include "../record_tet_site_cells.hpp"
 #include "../remove_tet_edge_by_flips.hpp"
 #include "../tet_decision_sites.hpp"
@@ -40,14 +40,17 @@
 #include "../tet_with_sites.hpp"
 #include "./advance_tet_face_cover.hpp"
 #include "./append_deep_tet_face_point.hpp"
-#include "./for_each_tet_chain_piece.hpp"
 #include "./append_tet_face_point.hpp"
 #include "./check_tet_face_cover.hpp"
 #include "./check_tet_face_fixpoint.hpp"
 #include "./check_tet_segment_fixpoint.hpp"
 #include "./find_tet_face_facet.hpp"
+#include "./find_tet_site_edge.hpp"
+#include "./for_each_tet_chain_piece.hpp"
 #include "./read_tet_face_cover.hpp"
+#include "./regions/run_tet_region_round.hpp"
 #include "./state_tet_site_cells.hpp"
+#include "./state_tet_site_edges.hpp"
 #include "./tet_crossing_pair.hpp"
 #include "./tet_edge_facet_owner.hpp"
 #include "./tet_face_census.hpp"
@@ -103,13 +106,13 @@ namespace tf::topology::cdt::dt3 {
 /// That search reads the edge's ring and the sites standing in it alone, so
 /// an edge it found no point for is not searched again on the face until a
 /// row holding the edge is written — the edges the cover's advance names —
-/// or a compaction renumbers the rows. A face whose rim segment was refused, that a segment pierces, whose point
-/// has no place to the deep lattice's cap or passes the site budget, or
-/// whose piercing edges neither flips nor a point removed, is refused; a
-/// facet other faces hold already joins their stack. A face a crossing
-/// stops names what it crosses (@ref tet_face_crossing): the segment whose
-/// piece pierces it, or, where its piercing edges neither flip nor a point
-/// removed, the face whose protected facet holds one of them
+/// or a compaction renumbers the rows. A face whose rim segment was refused,
+/// that a segment pierces, whose point has no place to the deep lattice's cap
+/// or passes the site budget, or whose piercing edges neither flips nor a point
+/// removed, is refused; a facet other faces hold already joins their stack. A
+/// face a crossing stops names what it crosses (@ref tet_face_crossing): the
+/// segment whose piece pierces it, or, where its piercing edges neither flip
+/// nor a point removed, the face whose protected facet holds one of them
 /// (@ref tet_edge_facet_owner), and hands it to `cut` (@ref
 /// tet_crossing_pair); the faces a cut made due, stated into
 /// `phase.segment.due`, are walked in the same pass, and a crossing it does
@@ -190,7 +193,8 @@ auto recover_tet_face_phase(
     recovery.deferred.push_back(f);
   };
   for (std::size_t i = 0; i < n_due; ++i)
-    for (auto s : phase.edges[std::size_t(phase.edge_block[std::size_t(due[i])])])
+    for (auto s :
+         phase.edges[std::size_t(phase.edge_block[std::size_t(due[i])])])
       if (segment.status[std::size_t(s)] != tet_segment_status::recovered) {
         refuse(Index(due[i]), census.open_rim);
         break;
@@ -262,26 +266,60 @@ auto recover_tet_face_phase(
       tf::checked);
   state_tet_site_cells(dt, star_sites, recovery.site_cells,
                        recovery.site_scratch);
+  // a lone triangle standing as a facet is its own cover; the faces left
+  // spread, and only their corners' edges are stated
+  auto &facet_tickets = recovery.facet_tickets;
+  facet_tickets.allocate(n_due);
+  tf::parallel_for_each(
+      tf::make_sequence_range(n_due),
+      [&](std::size_t i) {
+        const auto f = std::size_t(due[i]);
+        const auto facet = faces[f];
+        Index ticket = Owner::none;
+        if (status[f] == tet_face_status::pending && facet.size() == 1 &&
+            !find_tet_face_facet(owner, recovery.star_sites,
+                                 recovery.site_cells, facet[0], ticket))
+          ticket = Owner::none;
+        facet_tickets[i] = ticket;
+      },
+      tf::checked);
+  auto &edge_sites = recovery.edge_sites;
+  edge_sites.clear();
+  tf::generic_generate(
+      tf::make_sequence_range(n_due), edge_sites,
+      [&](std::size_t i, auto &out) {
+        const auto f = std::size_t(due[i]);
+        if (status[f] != tet_face_status::pending ||
+            facet_tickets[i] != Owner::none)
+          return;
+        for (const auto &triangle : faces[f])
+          for (std::size_t k = 0; k < 3; ++k)
+            out.push_back(Index(triangle[k]));
+      },
+      tf::checked);
+  state_tet_site_cells(dt, edge_sites, recovery.edge_cells,
+                       recovery.site_scratch);
+  state_tet_site_edges(dt, edge_sites, recovery.edge_cells,
+                       recovery.site_edges);
   std::size_t at = 1;
   tf::blocked_reduce_sequenced_aggregate(
-      due, std::tie(cover, recovery.covered), local_t{},
+      tf::make_sequence_range(n_due), std::tie(cover, recovery.covered),
+      local_t{},
       [&](auto &&range, local_t &local) {
         local.sizes.clear();
         local.tickets.clear();
         local.layers.clear();
         local.covered.clear();
-        for (auto f : range) {
+        for (const std::size_t i : range) {
+          const auto f = due[i];
           if (status[std::size_t(f)] != tet_face_status::pending) {
             local.sizes.push_back(0);
             local.covered.push_back(0);
             continue;
           }
           const auto facet = faces[std::size_t(f)];
-          Index ticket = Owner::none;
-          if (facet.size() == 1 &&
-              find_tet_face_facet(owner, recovery.star_sites,
-                                  recovery.site_cells, facet[0],
-                                  ticket)) {
+          const Index ticket = facet_tickets[i];
+          if (ticket != Owner::none) {
             if constexpr (tf::core::verification) {
               const auto axes = axes_of(facet);
               state_rim(std::size_t(f), axes, local.cover.rim);
@@ -311,12 +349,30 @@ auto recover_tet_face_phase(
           }
           const auto axes = axes_of(facet);
           state_rim(std::size_t(f), axes, local.cover.rim);
+          // a rim run both ways everywhere encloses no area: the face is a
+          // line (@ref tet_face_status::line), with nothing to hold
+          if (tet_rim_cancels(local.cover.rim)) {
+            local.sizes.push_back(0);
+            local.covered.push_back(2);
+            continue;
+          }
+          // no row is written before the holds, so the edges of the asked
+          // sites are the table's; any other is walked for
+          const auto find_edge = [&owner, &recovery,
+                                  &local](Index u, Index v,
+                                          tet_edge_ref<Index> &handle) {
+            const auto answer = find_tet_site_edge(
+                owner, recovery.edge_sites, recovery.site_edges, u, v, handle);
+            if (answer != tet_site_edge_answer::unasked)
+              return answer == tet_site_edge_answer::stands;
+            return find_tet_edge(owner, u, v, handle, local.cover.star);
+          };
           tet_with_sites(
               owner, tet_deepest_depth(owner), [&](const auto &sites) {
                 read_tet_face_cover(owner, sites, facet[0], axes,
                                     local.cover.rim, local.cover.tickets,
                                     local.cover.frontier, local.read_layers,
-                                    local.cover);
+                                    local.cover, find_edge);
               });
           if constexpr (tf::core::verification)
             tf::core::verify(
@@ -367,10 +423,9 @@ auto recover_tet_face_phase(
             holder[std::size_t(at)] = pending ? Index(f) : Index(-1);
         },
         tf::checked);
-    const auto hold_anchor = [&owner, &cover, &segment](std::size_t at)
-        -> Index {
-      const Index cell =
-          Index(std::size_t(cover.data_buffer()[at]) / 4);
+    const auto hold_anchor = [&owner, &cover,
+                              &segment](std::size_t at) -> Index {
+      const Index cell = Index(std::size_t(cover.data_buffer()[at]) / 4);
       const Index site = owner._corners[std::size_t(cell)][0];
       return site >= 0 && std::size_t(site) < segment.site_patches.size()
                  ? segment.site_patches[std::size_t(site)]
@@ -384,8 +439,7 @@ auto recover_tet_face_phase(
                      recovery.cover_layers[std::size_t(at)], own.round);
       return !own.round.stopped;
     };
-    if (run_tet_region_round(owner,
-                             tet_standing_partition{segment.n_regions},
+    if (run_tet_region_round(owner, tet_standing_partition{segment.n_regions},
                              segment.site_patches, entries, 0, hold_anchor,
                              scratch, recovery.round_work, hold_task,
                              recovery.region_left, scratch)) {
@@ -402,13 +456,16 @@ auto recover_tet_face_phase(
           hold_tet_facet(owner, cover.data_buffer()[std::size_t(at)],
                          holder[std::size_t(at)],
                          recovery.cover_layers[std::size_t(at)]);
+    merge_tet_shared_owners(owner);
   }
   for (std::size_t i = 0; i < n_due; ++i) {
     const auto f = std::size_t(due[i]);
     if (status[f] != tet_face_status::pending)
       continue;
     census.covered += cover[i].size();
-    if (recovery.covered[i])
+    if (recovery.covered[i] == 2)
+      status[f] = tet_face_status::line;
+    else if (recovery.covered[i])
       status[f] = tet_face_status::recovered;
     else
       recovery.uncovered.push_back(Index(f));
@@ -472,9 +529,10 @@ auto recover_tet_face_phase(
       tet_with_sites(owner, tet_deepest_depth(owner), [&](const auto &sites) {
         if (advance)
           advance_tet_face_cover(
-              owner, sites, facet[0], axes, mark, divided, recovery.touched,
-              recovery.seeds, recovery.cover_scratch.tickets,
-              recovery.cover_scratch.frontier, recovery.cover_scratch);
+              owner, sites, facet[0], axes, recovery.cover_scratch.rim, mark,
+              divided, recovery.touched, recovery.seeds,
+              recovery.cover_scratch.tickets, recovery.cover_scratch.frontier,
+              recovery.cover_scratch);
         else
           read_tet_face_cover(
               owner, sites, facet[0], axes, recovery.cover_scratch.rim,
@@ -507,6 +565,7 @@ auto recover_tet_face_phase(
                            "hold");
         hold_tet_facet(owner, ticket, f);
       }
+      merge_tet_shared_owners(owner);
       if constexpr (tf::core::verification)
         tf::core::verify(
             check_tet_face_cover(owner, facet, axes, recovery.cover_scratch.rim,
@@ -534,6 +593,7 @@ auto recover_tet_face_phase(
         for (std::size_t i = 0; i < recovery.layers.size(); ++i)
           if (recovery.layers[i] > 1)
             hold_tet_facet(owner, whole[i], f, recovery.layers[i]);
+        merge_tet_shared_owners(owner);
         status[std::size_t(f)] = tet_face_status::recovered;
         break;
       }
@@ -595,12 +655,12 @@ auto recover_tet_face_phase(
         const bool framed =
             tet_face_lattice_point(owner, facet, axes, d, e, 0, point);
         const auto route =
-            framed ? append_tet_face_point(dt, segment, facet, point, hint,
-                                           is_segment, recovery.near_stamps,
-                                           recovery.reached, site, on)
-                   : append_deep_tet_face_point(dt, recovery, segment, facet,
-                                                axes, d, e, hint, is_segment,
-                                                site, on);
+            framed
+                ? append_tet_face_point(dt, segment, facet, point, hint,
+                                        is_segment, recovery.near_stamps,
+                                        recovery.reached, site, on)
+                : append_deep_tet_face_point(dt, recovery, segment, facet, axes,
+                                             d, e, hint, is_segment, site, on);
         if (route == tet_face_point_route::placed) {
           ++census.points;
           progressed = true;
@@ -628,16 +688,14 @@ auto recover_tet_face_phase(
         else
           ++census.on_piece;
       }
-      for (std::size_t i = 0;
-           appended && !kind && !cut_here && !progressed &&
-           i < recovery.standing.size();
+      for (std::size_t i = 0; appended && !kind && !cut_here && !progressed &&
+                              i < recovery.standing.size();
            ++i) {
         const auto &at = recovery.standing[i];
         const std::array<Index, 2> edge{at[0], at[1]};
-        if (std::binary_search(recovery.exhausted.begin(),
-                               recovery.exhausted.begin() +
-                                   std::ptrdiff_t(searched),
-                               edge))
+        if (std::binary_search(
+                recovery.exhausted.begin(),
+                recovery.exhausted.begin() + std::ptrdiff_t(searched), edge))
           continue;
         Index site = Owner::none;
         std::array<Index, 2> on{Owner::none, Owner::none};

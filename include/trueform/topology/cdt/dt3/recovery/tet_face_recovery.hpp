@@ -15,6 +15,7 @@
 #include "../../../../core/offset_block_buffer.hpp"
 #include "../tet_execution_tuning.hpp"
 #include "./regions/tet_round_workspace.hpp"
+#include "./state_tet_site_edges.hpp"
 #include "./tet_face_census.hpp"
 #include "./tet_face_cover_scratch.hpp"
 #include "./tet_face_crossing.hpp"
@@ -37,7 +38,8 @@ namespace tf::topology::cdt::dt3 {
 /// and a protected facet is never flipped. `status` per face; `cover` the
 /// tickets of each face's facets found before any flip, a block per face,
 /// `cover_layers` aligned with them the layers of the face over each
-/// (@ref state_tet_cover_layers), and `covered` whether they tile it;
+/// (@ref state_tet_cover_layers), and `covered` whether they tile it, `2`
+/// where the face is a line (@ref tet_face_status::line);
 /// `chain_passes` is the passes one face's chain may take before it refuses
 /// as `capped` (@ref tet_execution_tuning::recovery_face_passes).
 /// `n_regions` is the regions the partition named, `round_work` the
@@ -47,7 +49,12 @@ namespace tf::topology::cdt::dt3 {
 /// `layers` the serial pass's own; `uncovered` the faces the serial pass
 /// takes; `site_cells` the cells of every site of `star_sites`, the corners
 /// of the faces whose facet is found through them (@ref state_tet_site_cells),
-/// stated on `site_scratch`; `cover_scratch` the serial pass's
+/// stated on `site_scratch`, and `facet_tickets` per due face that facet,
+/// `none` where it does not stand; `edge_cells` the cells of every site of
+/// `edge_sites`, the corners of the due faces left to spread, and
+/// `site_edges` their edges, which the cover read before any flip finds its
+/// edges through (@ref state_tet_site_edges); `cover_scratch` the serial
+/// pass's
 /// lists for the cover it reads (@ref tet_face_cover_scratch), with
 /// `touched` and `seeds` its advance's own
 /// (@ref advance_tet_face_cover), and
@@ -62,7 +69,8 @@ namespace tf::topology::cdt::dt3 {
 /// last phase's, and only a refused face's mean anything.
 /// `near_stamps` and `reached` are the cells a point's reach floods
 /// (@ref find_tet_site_within).
-template <typename Index, typename Coord, typename Int> struct tet_face_recovery {
+template <typename Index, typename Coord, typename Int>
+struct tet_face_recovery {
   std::size_t chain_passes = tet_execution_tuning::recovery_face_passes;
   tf::buffer<tet_face_status> status;
   tf::offset_block_buffer<Index, Index> cover;
@@ -79,6 +87,10 @@ template <typename Index, typename Coord, typename Int> struct tet_face_recovery
   tf::buffer<Index> uncovered;
   tf::offset_block_buffer<Index, Index> site_cells;
   tf::buffer<Index> star_sites;
+  tf::buffer<Index> facet_tickets;
+  tf::buffer<Index> edge_sites;
+  tf::offset_block_buffer<Index, Index> edge_cells;
+  tf::offset_block_buffer<Index, tet_site_edge<Index>> site_edges;
   tet_site_cell_scratch<Index> site_scratch;
   tet_face_cover_scratch<Index> cover_scratch;
   tf::buffer<std::array<Index, 2>> touched;

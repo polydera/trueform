@@ -61,7 +61,7 @@ TF_FORCE_INLINE auto tet_orient3d_sites(
                                 lanes.shallow(c).pt, lanes.shallow(d).pt);
 }
 
-/// The same sign in the reference's reading (@ref tet_orient3d_below):
+/// The orient3d sign of the sites negated (@ref tet_orient3d_below):
 /// positive when `d` lies below the plane of `a`, `b`, `c`.
 template <typename Index, typename Coord, typename Int>
 auto tet_orient3d_below_sites(

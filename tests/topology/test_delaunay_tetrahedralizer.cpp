@@ -33,13 +33,14 @@
 #include <trueform/topology/cdt/dt3/clear_tetrahedralization_cells.hpp>
 #include <trueform/topology/cdt/dt3/close_tet_cavity_links.hpp>
 #include <trueform/topology/cdt/dt3/compact_tetrahedralization.hpp>
+#include <trueform/topology/cdt/dt3/hold_tet_facet.hpp>
 #include <trueform/topology/cdt/dt3/insert_tetrahedralization_site.hpp>
 #include <trueform/topology/cdt/dt3/load_tetrahedralization_sites.hpp>
+#include <trueform/topology/cdt/dt3/locate_tet_facet.hpp>
 #include <trueform/topology/cdt/dt3/measure_tet_site_domain.hpp>
 #include <trueform/topology/cdt/dt3/open_tet_cavity_links.hpp>
 #include <trueform/topology/cdt/dt3/order_tetrahedralization_sites.hpp>
 #include <trueform/topology/cdt/dt3/prepare_tetrahedralization.hpp>
-#include <trueform/topology/cdt/dt3/protect_tet_facets.hpp>
 #include <trueform/topology/cdt/dt3/seed_tetrahedralization.hpp>
 #include <trueform/topology/cdt/dt3/state_tet_cavity_facet.hpp>
 #include <trueform/topology/cdt/dt3/tet_cavity_links.hpp>
@@ -925,7 +926,6 @@ auto dt3_rim_with_interior_points(int height) -> std::vector<dt3_i32> {
   return points;
 }
 
-
 auto dt3_contains_rim_edges(const dt3_owner &owner, int count) -> bool {
   std::vector<std::array<int, 2>> edges;
   for (std::size_t c = 0; c < owner._n_finite; ++c)
@@ -1376,6 +1376,17 @@ auto dt3_barrier_build(dt3_owner &owner, const std::vector<dt3_i32> &flat)
       owner, dt3_lattice_points(flat)));
 }
 
+/// Protect the facet of `owner` on `facet`'s three slots, as the mesher's
+/// face phase holds one: found in the complex, then held by no face.
+auto dt3_hold_facet(dt3_owner &owner, std::array<int, 3> facet) -> void {
+  namespace dt3 = tf::topology::cdt::dt3;
+  std::sort(facet.begin(), facet.end());
+  dt3::tet_edge_star<int> star;
+  const int ticket = dt3::locate_tet_facet(owner, facet, star);
+  REQUIRE(ticket != dt3_owner::none);
+  dt3::hold_tet_facet(owner, ticket, dt3_owner::none);
+}
+
 auto dt3_barrier_conflicts(const std::array<dt3_site, 4> &cell,
                            const dt3_site &site) -> bool {
   const std::array<dt3_site, 5> vs{cell[0], cell[1], cell[2], cell[3], site};
@@ -1405,12 +1416,12 @@ auto dt3_barrier_find_case() -> dt3_barrier_case {
     found.flat = dt3_random_coordinates<dt3_i32>(seed, 40, 1 << 20);
     dt3_owner owner;
     dt3_barrier_build(owner, found.flat);
-    const auto cell_sites = [&owner](int cell) {
+    const auto shallow = dt3::tet_shallow_sites_of(owner);
+    const auto cell_sites = [&owner, &shallow](int cell) {
       const auto corners = owner._corners[std::size_t(cell)];
-      return std::array<dt3_site, 4>{dt3::tet_shallow_site(owner, corners[0]),
-                                     dt3::tet_shallow_site(owner, corners[1]),
-                                     dt3::tet_shallow_site(owner, corners[2]),
-                                     dt3::tet_shallow_site(owner, corners[3])};
+      return std::array<dt3_site, 4>{
+          shallow[std::size_t(corners[0])], shallow[std::size_t(corners[1])],
+          shallow[std::size_t(corners[2])], shallow[std::size_t(corners[3])]};
     };
     for (std::size_t c = 0; c < owner._n_finite; ++c)
       for (std::size_t slot = 0; slot < 4; ++slot) {
@@ -1432,7 +1443,7 @@ auto dt3_barrier_find_case() -> dt3_barrier_case {
         const auto &apex = near_sites[slot];
         std::array<dt3_site, 3> wall{};
         for (std::size_t k = 0; k < 3; ++k)
-          wall[k] = dt3::tet_shallow_site(owner, facet[k]);
+          wall[k] = shallow[std::size_t(facet[k])];
         for (long long step = 1; step < 64; step *= 2) {
           dt3_site site{int(owner._next_name), {}};
           for (std::size_t k = 0; k < 3; ++k) {
@@ -1494,7 +1505,7 @@ TEST_CASE("delaunay tets: a protected facet bars the cavity a plain append "
   dt3_owner barred;
   dt3_barrier_build(barred, found.flat);
   const int slot = int(tf::topology::cdt::dt3::tet_site_count(barred));
-  dt3::protect_tet_facets(barred, std::vector<std::array<int, 3>>{found.facet});
+  dt3_hold_facet(barred, found.facet);
   REQUIRE(dt3::append_tetrahedralization_sites<false>(
       barred, tf::make_range(sites), serial));
   dt3::compact_tetrahedralization<false, true>(barred);
@@ -1506,35 +1517,6 @@ TEST_CASE("delaunay tets: a protected facet bars the cavity a plain append "
       std::array<int, 4>{found.facet[0], found.facet[1], found.facet[2], slot};
   std::sort(star.begin(), star.end());
   CHECK(std::binary_search(cells.begin(), cells.end(), star));
-}
-
-TEST_CASE("delaunay tets: a protected facet the cavity never reaches changes "
-          "nothing",
-          "[topology][delaunay3][barrier]") {
-  namespace dt3 = tf::topology::cdt::dt3;
-  const auto found = dt3_barrier_find_case();
-  REQUIRE(found.far_cell >= 0);
-  const std::vector<dt3_site> sites{found.site};
-  tf::none_t serial{};
-
-  dt3_owner stock;
-  dt3_barrier_build(stock, found.flat);
-  const auto facets = dt3_barrier_facets(stock);
-  std::array<int, 3> absent{0, 1, 2};
-  while (std::binary_search(facets.begin(), facets.end(), absent))
-    ++absent[2];
-  REQUIRE(dt3::append_tetrahedralization_sites<false>(
-      stock, tf::make_range(sites), serial));
-  dt3::compact_tetrahedralization<false, true>(stock);
-
-  dt3_owner barred;
-  dt3_barrier_build(barred, found.flat);
-  dt3::protect_tet_facets(barred, std::vector<std::array<int, 3>>{absent});
-  REQUIRE(dt3::tet_protected_count(barred) == 1);
-  REQUIRE(dt3::append_tetrahedralization_sites<false>(
-      barred, tf::make_range(sites), serial));
-  dt3::compact_tetrahedralization<false, true>(barred);
-  CHECK(dt3_barrier_stream(barred) == dt3_barrier_stream(stock));
 }
 
 TEST_CASE("delaunay tets: a protected lane appends serially and keeps its "
@@ -1560,8 +1542,7 @@ TEST_CASE("delaunay tets: a protected lane appends serially and keeps its "
     CAPTURE(workers);
     dt3_owner owner;
     dt3_barrier_build(owner, found.flat);
-    dt3::protect_tet_facets(owner,
-                            std::vector<std::array<int, 3>>{found.facet});
+    dt3_hold_facet(owner, found.facet);
     dt3::tet_claim_workspace<int> work{};
     tbb::task_arena arena(static_cast<int>(workers));
     REQUIRE(arena.execute([&] {
@@ -1601,8 +1582,8 @@ auto dt3_wrap_find_case() -> dt3_wrap_case {
         if (std::size_t(owner._neighbors[c][slot]) >= owner._n_finite)
           continue;
         auto facet = dt3::tet_facet(owner._corners[c], slot);
-        const auto &apex =
-            dt3::tet_shallow_site(owner, owner._corners[c][slot]);
+        const auto &apex = dt3::tet_shallow_sites_of(
+            owner)[std::size_t(owner._corners[c][slot])];
         dt3_site site{int(owner._next_name), {}};
         for (std::size_t k = 0; k < 3; ++k) {
           const long long sum =
@@ -1614,7 +1595,7 @@ auto dt3_wrap_find_case() -> dt3_wrap_case {
         std::sort(facet.begin(), facet.end());
         dt3_owner trial;
         dt3_barrier_build(trial, found.flat);
-        dt3::protect_tet_facets(trial, std::vector<std::array<int, 3>>{facet});
+        dt3_hold_facet(trial, facet);
         tf::none_t serial{};
         const std::vector<dt3_site> sites{site};
         const auto input = trial._index_map.f().size();
@@ -1651,7 +1632,7 @@ TEST_CASE("delaunay tets: a site whose cavity wraps a protected facet is "
 
   dt3_owner barred;
   dt3_barrier_build(barred, found.flat);
-  dt3::protect_tet_facets(barred, std::vector<std::array<int, 3>>{found.facet});
+  dt3_hold_facet(barred, found.facet);
   const auto before = dt3_barrier_stream(barred);
   const auto n_sites = dt3::tet_site_count(barred);
   const auto input = barred._index_map.f().size();
@@ -1683,15 +1664,14 @@ TEST_CASE("delaunay tets: a withdrawn site closes up the slots after it",
 
   dt3_owner expected;
   dt3_barrier_build(expected, found.flat);
-  dt3::protect_tet_facets(expected,
-                          std::vector<std::array<int, 3>>{found.facet});
+  dt3_hold_facet(expected, found.facet);
   REQUIRE(dt3::append_tetrahedralization_sites<false>(
       expected, tf::make_range(others), serial));
   dt3::compact_tetrahedralization<false, true>(expected);
 
   dt3_owner owner;
   dt3_barrier_build(owner, found.flat);
-  dt3::protect_tet_facets(owner, std::vector<std::array<int, 3>>{found.facet});
+  dt3_hold_facet(owner, found.facet);
   const auto first = dt3::tet_site_count(owner);
   const auto input = owner._index_map.f().size();
   REQUIRE(dt3::append_tetrahedralization_sites<false>(

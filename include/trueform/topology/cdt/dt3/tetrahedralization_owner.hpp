@@ -17,13 +17,15 @@
 #include "../../../exact/vertex.hpp"
 #include "../../tetrahedralization_refusal.hpp"
 #include "../../tetrahedralization_stats.hpp"
+#include "./recovery/tet_star_stamps.hpp"
 #include "./tet_appended_key.hpp"
 #include "./tet_cavity_links.hpp"
-#include "./tet_collapse_scratch.hpp"
 #include "./tet_cell_key.hpp"
+#include "./tet_collapse_scratch.hpp"
 #include "./tet_deep_site.hpp"
 #include "./tet_facet_owner.hpp"
 #include "./tet_retire_scratch.hpp"
+#include "./tet_shared_statement.hpp"
 #include "./tet_site.hpp"
 #include "./tet_site_cells.hpp"
 #include "./tet_split_scratch.hpp"
@@ -117,9 +119,9 @@ struct tetrahedralization_owner {
   /// `slot` of a row's byte is set when its facet opposite `slot` is
   /// protected, on both cells of the facet. Rows past the lane's end hold no
   /// bit, and every writer of a row states its byte (@ref
-  /// protect_tet_facets). A cavity that reaches both cells of a protected
-  /// facet wraps it, and no star keeps the facet: the flood gives that
-  /// cavity back and the append withdraws its site, leaving the region to
+  /// state_tet_facet_protection). A cavity that reaches both cells of a
+  /// protected facet wraps it, and no star keeps the facet: the flood gives
+  /// that cavity back and the append withdraws its site, leaving the region to
   /// the operation that supplied it.
   tf::buffer<std::uint8_t> _protected_slots;
   tf::buffer<std::uint8_t> _protected_scratch;
@@ -142,10 +144,16 @@ struct tetrahedralization_owner {
   /// corner slots ascending, sorted by facet then face
   /// (@ref tet_shared_owners, @ref share_tet_facet).
   tf::buffer<tet_facet_owner<Index>> _shared;
-  /// Protected facets the complex does not hold, corner slots ascending and
-  /// sorted, each with its owner: they bar nothing, and they count
-  /// (@ref tet_protected_count).
-  tf::buffer<tet_facet_owner<Index>> _protected_unheld;
+  /// The table moves only at a pass's end: the rows a pass shares wait in
+  /// `_shared_pending`, in the order they were stated, and the rows it takes
+  /// away in `_shared_leaving`, for the one merge that ends it
+  /// (@ref merge_tet_shared_owners); a pass reads the table as it stood, and
+  /// never a stack it states. `_shared_order` and `_shared_merged` are the
+  /// merge's scratch.
+  tf::buffer<tet_facet_owner<Index>> _shared_pending;
+  tf::buffer<tet_facet_owner<Index>> _shared_leaving;
+  tf::buffer<tet_shared_statement<Index>> _shared_order;
+  tf::buffer<tet_facet_owner<Index>> _shared_merged;
   /// The protected facets the complex holds, stated where their bits are
   /// (@ref state_tet_facet_protection) and where a split divides one.
   std::size_t _n_held = 0;
@@ -188,6 +196,9 @@ struct tetrahedralization_owner {
   tf::buffer<Index> _cavity;
   tf::buffer<std::uint8_t> _entered;
   tf::buffer<Index> _boundary;
+  /// The cells a constrained flood's last shrink gave back
+  /// (@ref flood_tet_cavity).
+  tf::buffer<Index> _given;
   /// The rows a star writes: the cavity's dead rows first, fresh rows after.
   tf::buffer<Index> _rows;
   tet_cavity_links<Index> _links;
@@ -200,6 +211,11 @@ struct tetrahedralization_owner {
   tet_collapse_scratch<Index> _collapse;
   /// The lists a retirement of faces walks on (@ref retire_tet_faces).
   tet_retire_scratch<Index> _retire;
+  /// The star marks of every gather (@ref gather_tet_star), four per row and
+  /// kept at the rows' room (@ref open_tet_star_stamps): one lane over the
+  /// one keyspace, each gather in its own generation. A read's scratch, not
+  /// the complex's state, so a reader of a const complex gathers through it.
+  mutable tet_star_stamps _star_stamps;
 
   Index _hint = 0;
   /// The first name above every site's: the counter a caller minting sites

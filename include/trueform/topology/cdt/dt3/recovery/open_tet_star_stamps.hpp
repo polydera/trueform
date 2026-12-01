@@ -16,11 +16,14 @@
 
 namespace tf::topology::cdt::dt3 {
 
-/// Open a generation of `stamps` over the cell rows of `dt`, four marks per
-/// row.
+/// Open a generation of the owner's star marks over the cell rows of `dt`,
+/// four marks per row at the rows' room, so the lane is filled only as the
+/// room grows, and return it.
 template <typename DT>
-auto open_tet_star_stamps(const DT &dt, tet_star_stamps &stamps) -> void {
-  open_tet_stamps(stamps, 4 * dt.n_tets());
+auto open_tet_star_stamps(const DT &dt) -> tet_star_stamps & {
+  auto &stamps = dt.owner()._star_stamps;
+  open_tet_stamps(stamps, 4 * dt.owner()._states.capacity());
+  return stamps;
 }
 
 } // namespace tf::topology::cdt::dt3

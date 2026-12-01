@@ -11,6 +11,7 @@
  * Author: Žiga Sajovic
  */
 #include "uniform_draw.hpp"
+#include "worker_ladder.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <trueform/core/buffer.hpp>
 #include <trueform/core/none.hpp>
@@ -298,7 +299,7 @@ TEST_CASE("tet admission: a round runs its own regions and leaves the rest "
       expected.push_back(int(at));
   const auto cells = adm_cells_of(owner);
   std::vector<int> product;
-  for (int workers : {1, 4}) {
+  for (std::size_t workers : tf::test::worker_ladder({1, 4})) {
     adm_owner_t own;
     REQUIRE(adm_build(own, flat));
     adm_dt3::tet_flip_scratch<int> scratch;
@@ -312,7 +313,7 @@ TEST_CASE("tet admission: a round runs its own regions and leaves the rest "
         return false;
       return true;
     };
-    tbb::task_arena arena(workers);
+    tbb::task_arena arena(static_cast<int>(workers));
     arena.execute([&] {
       REQUIRE(adm_dt3::run_tet_region_round(
           own, adm_dt3::tet_standing_partition{4}, patches, due, 0, patch_of,

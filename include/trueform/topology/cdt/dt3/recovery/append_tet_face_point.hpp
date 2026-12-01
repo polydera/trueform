@@ -62,14 +62,17 @@ enum class tet_face_point_route : std::uint8_t {
 /// `site` and marked a Steiner site of `segment`, with `divided` the edge that
 /// append divided, slots ascending, as the append itself states it, `none`
 /// twice where it divided none. `is_segment` answers for the pieces.
+/// `append(minted)` appends the one minted site by the split route and
+/// answers its slot, `DT::k_none` where it was withdrawn, or `false` where the
+/// append refused (@ref append_tet_face_point appends through `dt`).
 template <typename DT, typename Index, typename Coord, typename Facet,
-          typename IsSegment>
-auto append_tet_face_point(DT &dt, tet_segment_recovery<Index, Coord> &segment,
-                           const Facet &facet, const tet_position<Coord> &pt,
-                           Index hint, const IsSegment &is_segment,
-                           tet_stamps &stamps, tf::buffer<Index> &reached,
-                           Index &site, std::array<Index, 2> &divided)
-    -> tet_face_point_route {
+          typename IsSegment, typename Append>
+auto place_tet_face_point(DT &dt, tet_segment_recovery<Index, Coord> &segment,
+                          const Facet &facet, const tet_position<Coord> &pt,
+                          Index hint, const IsSegment &is_segment,
+                          tet_stamps &stamps, tf::buffer<Index> &reached,
+                          Index &site, std::array<Index, 2> &divided,
+                          const Append &append) -> tet_face_point_route {
   site = DT::k_none;
   divided = {DT::k_none, DT::k_none};
   const Index cell = walk_to_tet_point(dt, pt, hint);
@@ -130,11 +133,9 @@ auto append_tet_face_point(DT &dt, tet_segment_recovery<Index, Coord> &segment,
   if (dt.n_sites() + 1 > segment.site_budget)
     return tet_face_point_route::budget;
   const tet_minted_site<Index, Coord> minted{Index(dt.next_name()), pt};
-  const std::size_t base = dt.index_map().f().size();
-  if (!dt.append_sites(tf::make_range(&minted, std::size_t(1)),
-                       tet_split_route))
+  Index slot = DT::k_none;
+  if (!append(minted, slot))
     return tet_face_point_route::failed;
-  const Index slot = dt.index_map().f()[base];
   if (slot == DT::k_none)
     return tet_face_point_route::unplaced;
   site = slot;
@@ -142,6 +143,29 @@ auto append_tet_face_point(DT &dt, tet_segment_recovery<Index, Coord> &segment,
   segment.steiner[std::size_t(slot)] = char(1);
   divided = owner._divided;
   return tet_face_point_route::placed;
+}
+
+/// Place the point at `pt` of a face, whose triangles are `facet`, into the
+/// complex `dt`, appending it through `dt`'s own append by the split route
+/// (@ref place_tet_face_point).
+template <typename DT, typename Index, typename Coord, typename Facet,
+          typename IsSegment>
+auto append_tet_face_point(DT &dt, tet_segment_recovery<Index, Coord> &segment,
+                           const Facet &facet, const tet_position<Coord> &pt,
+                           Index hint, const IsSegment &is_segment,
+                           tet_stamps &stamps, tf::buffer<Index> &reached,
+                           Index &site, std::array<Index, 2> &divided)
+    -> tet_face_point_route {
+  return place_tet_face_point(
+      dt, segment, facet, pt, hint, is_segment, stamps, reached, site, divided,
+      [&dt](const tet_minted_site<Index, Coord> &minted, Index &slot) {
+        const std::size_t base = dt.index_map().f().size();
+        if (!dt.append_sites(tf::make_range(&minted, std::size_t(1)),
+                             tet_split_route))
+          return false;
+        slot = dt.index_map().f()[base];
+        return true;
+      });
 }
 
 } // namespace tf::topology::cdt::dt3

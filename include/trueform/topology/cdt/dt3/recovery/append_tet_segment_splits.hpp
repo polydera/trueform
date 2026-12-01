@@ -19,7 +19,7 @@
 #include "../tet_minted_site.hpp"
 #include "../tet_owner_complex.hpp"
 #include "./grow_tet_steiner.hpp"
-#include "./split_tet_subsegment.hpp"
+#include "./land_tet_subsegment_splits.hpp"
 #include "./tet_segment_recovery.hpp"
 #include "./tet_segment_status.hpp"
 #include "./tet_subsegment_stands.hpp"
@@ -156,44 +156,12 @@ auto append_tet_segment_splits(DT &dt, Index round,
     }
     targets[i] = Index(next++);
   }
-  recovery.subsegments.reallocate(next);
-  recovery.row_links.reallocate(next);
-  recovery.proposed.reallocate(next);
-  recovery.minted.reallocate(dt.n_sites() - recovery.first_minted);
-  grow_tet_steiner(recovery, dt.n_sites());
-  tf::parallel_for_each(
-      tf::make_sequence_range(live),
-      [&recovery, &splits, &targets, &f, &segment_of, base, skipped,
-       fresh](std::size_t i) {
-        if (targets[i] == Index(-1))
-          return;
-        const auto &split = splits[i];
-        Index site = split.site;
-        if (i < skipped + fresh) {
-          site = f[base + (i - skipped)];
-          recovery.minted[std::size_t(site) - recovery.first_minted] =
-              segment_of(split);
-          recovery.steiner[std::size_t(site)] = char(1);
-        }
-        split_tet_subsegment(recovery, split.subsegment, targets[i], site,
-                             split.numerator);
+  land_tet_subsegment_splits(
+      recovery, live, next, dt.n_sites(),
+      [&splits, &f, base, skipped, fresh](std::size_t i) {
+        return i < skipped + fresh ? f[base + (i - skipped)] : splits[i].site;
       },
-      tf::checked);
-  for (std::size_t i = 0; i < live; ++i) {
-    if (targets[i] == Index(-1))
-      continue;
-    const Index k = splits[i].subsegment, next = targets[i];
-    const auto &head = recovery.subsegments[std::size_t(k)];
-    const Index was =
-        std::min(head.a, recovery.subsegments[std::size_t(next)].b);
-    recovery.revisits.push_back(k);
-    recovery.revisits.push_back(next);
-    if (std::min(head.a, head.b) != was) {
-      withdraw_tet_subsegment(recovery, was, k);
-      ticket_tet_subsegment(recovery, k);
-    }
-    ticket_tet_subsegment(recovery, next);
-  }
+      [skipped, fresh](std::size_t i) { return i < skipped + fresh; });
 
   if (withdrawn && !placed && live == skipped + fresh)
     for (std::size_t i = skipped; i < skipped + fresh; ++i) {

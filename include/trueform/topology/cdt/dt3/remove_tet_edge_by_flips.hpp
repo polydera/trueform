@@ -11,8 +11,8 @@
  * Author: Žiga Sajovic
  */
 #pragma once
-#include "./admitted_tet_edge.hpp"
 #include "../../../core/config/verify.hpp"
+#include "./admitted_tet_edge.hpp"
 #include "./flip_tet_ring.hpp"
 #include "./tet_edge_ref.hpp"
 #include "./tet_flip_constraints.hpp"
@@ -81,6 +81,7 @@ auto remove_tet_edge_by_flips(
                        "a removal leaves no count standing, on any exit");
     return 0;
   }
+  scratch.search_steps = 0;
   const int nn = flip_tet_ring(owner, scratch, begin, n, 0, 0, fc, is_segment);
   if (nn > 2) {
     const auto &e = arena[begin];

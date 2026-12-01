@@ -15,10 +15,10 @@
 
 namespace tf::topology::cdt::dt3 {
 
-/// The protected facets, held or not; zero is the stock complex.
+/// The protected facets; zero is the stock complex.
 template <typename Owner>
 auto tet_protected_count(const Owner &owner) -> std::size_t {
-  return owner._n_held + owner._protected_unheld.size();
+  return owner._n_held;
 }
 
 } // namespace tf::topology::cdt::dt3

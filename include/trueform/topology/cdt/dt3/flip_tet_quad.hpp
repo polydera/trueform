@@ -30,8 +30,8 @@
 namespace tf::topology::cdt::dt3 {
 
 /// Flip the edge a b of `ring`, exactly four cells about it in right-hand
-/// order with apexes c_0 … c_3, 4-4 at the facet a b c_at: the
-/// reference's 2-3 of that facet against the apexes d = c_at+1 and
+/// order with apexes c_0 … c_3, 4-4 at the facet a b c_at: the 2-3 of that
+/// facet against the apexes d = c_at+1 and
 /// e = c_at-1, which leaves a flat cell a b e d, followed by the 3-2 of
 /// a b about e d, d f, f e with f = c_at+2, written as one operation whose
 /// flat cell never exists. The four rows become e d b c, e d c a, e d a f,

@@ -13,6 +13,8 @@
 #pragma once
 #include "../../../core/buffer.hpp"
 #include "../../../core/config/verify.hpp"
+#include "./merge_tet_shared_owners.hpp"
+#include "./recovery/open_tet_stamps.hpp"
 #include "./share_tet_facet.hpp"
 #include "./state_tet_facet_protection.hpp"
 #include "./tet_facet_is_protected.hpp"
@@ -34,7 +36,10 @@ namespace tf::topology::cdt::dt3 {
 /// complex not Delaunay, as `_delaunay` then says: `cell`, the finite cell
 /// holding it, into four, the facet it lies on into six over the two cells
 /// holding it, or the edge it lies on into two cells per cell of the edge's
-/// ring. A hull cell among them keeps the hull's winding: its facet is the
+/// ring, the cells made from the `k`th cell replaced written at `k`, then at
+/// `k` plus the count replaced, and so on, so a row the split rewrites stays
+/// in the region it held (@ref tet_split_source). A hull cell among them
+/// keeps the hull's winding: its facet is the
 /// finite side's read outward, which the orientation sign cannot state for it.
 /// No conflict region is read and no wall is met: every facet of the old cells
 /// keeps its protection and its owner on the new cell holding it, stated once
@@ -44,7 +49,11 @@ namespace tf::topology::cdt::dt3 {
 /// dies, stated in `_divided` and recorded as killed when the owner records.
 /// Returns `placed`, or `capacity` when the rows would pass the index. The
 /// lists it walks on are the owner's (@ref tet_split_scratch): the serial
-/// insertion is the only path that splits.
+/// insertion is the only path that splits. The cells it replaces are told
+/// apart by their stamps, a lane at the rows' room filled only as the room
+/// grows, and its own cells meet across sorted facet keys, so a split costs
+/// its cells, the sorts of its facets, and the halves it carries protection
+/// onto.
 template <typename Owner>
 auto split_tetrahedralization_site(Owner &owner,
                                    typename Owner::index_type site,
@@ -142,6 +151,8 @@ auto split_tetrahedralization_site(Owner &owner,
     edge = {std::min(u, v), std::max(u, v), Owner::none};
     Index at = cell, from = Owner::none;
     std::size_t exit = z1;
+    auto &overs = owner._split.overs;
+    overs.clear();
     for (;;) {
       old.push_back(at);
       const auto c = read(at);
@@ -153,7 +164,7 @@ auto split_tetrahedralization_site(Owner &owner,
           over[s] = site;
       }
       made.push_back(under);
-      made.push_back(over);
+      overs.push_back(over);
       const auto held = protection(at, exit);
       halves.push_back({tet_facet_key(c, exit), held.first, held.second});
       const Index next = owner._neighbors[std::size_t(at)][exit];
@@ -172,6 +183,9 @@ auto split_tetrahedralization_site(Owner &owner,
                                    "facet off the edge to leave by");
     }
   }
+  for (const auto &over : owner._split.overs)
+    made.push_back(over);
+  owner._split.overs.clear();
   for (auto &m : made) {
     if (m[3] == Owner::infinite)
       continue;
@@ -190,13 +204,20 @@ auto split_tetrahedralization_site(Owner &owner,
   const std::size_t fresh = made.size() - old.size();
   if (first + fresh > std::size_t(Owner::max_tets))
     return tet_insertion::capacity;
+  auto &replaced = owner._split.replaced;
+  open_tet_stamps(replaced, owner._states.capacity());
+  for (auto c : old)
+    take_tet_stamp(replaced, std::size_t(c));
   auto &outer = owner._split.outer;
   outer.clear();
   for (auto c : old) {
     const auto corners = read(c);
     for (std::size_t s = 0; s < 4; ++s) {
       const Index across = owner._neighbors[std::size_t(c)][s];
-      if (std::find(old.begin(), old.end(), across) != old.end())
+      if constexpr (tf::core::verification)
+        tf::core::verify(across != Owner::none,
+                         "every facet of a cell a split replaces has a mate");
+      if (replaced.marks[std::size_t(across)] == replaced.generation)
         continue;
       const auto held = protection(c, s);
       outer.push_back({tet_facet_key(corners, s), across, back_slot(across, c),
@@ -217,6 +238,8 @@ auto split_tetrahedralization_site(Owner &owner,
     rows.push_back(row);
     write_tet(owner, row, made[i][0], made[i][1], made[i][2], made[i][3]);
   }
+  auto &inner = owner._split.inner;
+  inner.clear();
   for (std::size_t i = 0; i < rows.size(); ++i) {
     const auto corners = read(rows[i]);
     auto link = owner._neighbors[std::size_t(rows[i])];
@@ -234,21 +257,25 @@ auto split_tetrahedralization_site(Owner &owner,
           protect.push_back({rows[i], s, out->owner});
         continue;
       }
-      for (std::size_t j = 0; j < rows.size() && link[s] == Owner::none; ++j) {
-        if (j == i)
-          continue;
-        const auto mate = read(rows[j]);
-        for (std::size_t t = 0; t < 4; ++t)
-          if (tet_facet_key(mate, t) == key) {
-            link[s] = rows[j];
-            owner._neighbors[std::size_t(rows[j])][t] = rows[i];
-            break;
-          }
-      }
-      if constexpr (tf::core::verification)
-        tf::core::verify(link[s] != Owner::none,
-                         "every facet of a split's cells finds its mate");
+      inner.push_back({key, rows[i], s});
     }
+  }
+  // a facet between two made cells is read from both: its two sides meet
+  // adjacent once the keys are sorted
+  std::sort(inner.begin(), inner.end(),
+            [](const tet_split_mate<Index> &x, const tet_split_mate<Index> &y) {
+              return x.key < y.key;
+            });
+  if constexpr (tf::core::verification)
+    tf::core::verify(inner.size() % 2 == 0,
+                     "every facet of a split's cells finds its mate");
+  for (std::size_t k = 0; k + 1 < inner.size(); k += 2) {
+    const auto &x = inner[k], &y = inner[k + 1];
+    if constexpr (tf::core::verification)
+      tf::core::verify(x.key == y.key,
+                       "every facet of a split's cells finds its mate");
+    owner._neighbors[std::size_t(x.row)][x.slot] = y.row;
+    owner._neighbors[std::size_t(y.row)][y.slot] = x.row;
   }
   for (const auto &h : protect)
     state_tet_facet_protection(owner, h.row, h.slot, true, h.owner);
@@ -259,12 +286,10 @@ auto split_tetrahedralization_site(Owner &owner,
     owners.clear();
     if (half.owner == Owner::shared_owner) {
       const auto stack = tet_shared_owners(owner, half.key);
-      for (auto at = stack.first; at != stack.second; ++at)
+      for (auto at = stack.first; at != stack.second; ++at) {
         owners.push_back(*at);
-      auto &shared = owner._shared;
-      shared.erase_till_end(std::copy(
-          shared.begin() + (stack.second - shared.begin()), shared.end(),
-          shared.begin() + (stack.first - shared.begin())));
+        owner._shared_leaving.push_back(*at);
+      }
     }
     for (std::size_t i = 0; i < rows.size(); ++i) {
       const auto corners = read(rows[i]);
@@ -285,6 +310,7 @@ auto split_tetrahedralization_site(Owner &owner,
     }
     --owner._n_held;
   }
+  merge_tet_shared_owners(owner);
   if constexpr (tf::core::verification)
     tf::core::verify(
         [&owner, &rows, &read, &back_slot] {

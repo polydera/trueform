@@ -24,6 +24,7 @@
 #include "./tet_segment_recovery.hpp"
 #include "./tet_segment_split_point.hpp"
 #include "./tet_segment_status.hpp"
+#include "./tet_subsegment_split_rule.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -74,20 +75,10 @@ auto propose_tet_subsegment_split(
   }
   const auto minted = [&owner](Index from, Index to, std::int64_t numerator,
                                int bits) {
-    return tet_with_sites(
-        owner, tet_deepest_of(owner, from, to), [&](const auto &sites) {
-          using lattice = typename std::decay_t<decltype(sites)>::int_type;
-          return tet_minted_position<Coord>(
-              tet_segment_point<typename tf::exact::meta<lattice>::T2>(
-                  sites[std::size_t(from)].pt, sites[std::size_t(to)].pt,
-                  numerator, bits),
-              0, sites.depth + bits);
-        });
+    return mint_tet_segment_split(owner, from, to, numerator, bits);
   };
   const auto admitted = [&recovery](const tet_position<Coord> &position) {
-    return !position.depth ||
-           (recovery.deepens &&
-            position.depth <= tet_deep_lattice<Int, Coord>::cap);
+    return tet_segment_split_admitted<Int>(recovery, position);
   };
   for (;;) {
     const int bits = recovery.bits[segment];
@@ -103,15 +94,8 @@ auto propose_tet_subsegment_split(
         }
       }
       const Index encroacher = query.encroacher;
-      const auto acute_end = [&recovery, k, segment](Index site) {
-        if (recovery.first[segment] != k && recovery.last[segment] != k)
-          return false;
-        const auto &ends = recovery.ends;
-        const auto at = std::lower_bound(
-            ends.begin(), ends.end(), site,
-            [](const auto &end, Index value) { return end.site < value; });
-        return at != ends.end() && at->site == site &&
-               bool(recovery.acute[std::size_t(at - ends.begin())]);
+      const auto acute_end = [&recovery, k](Index site) {
+        return tet_subsegment_acute_end(recovery, k, site);
       };
       if (ring == Index(-1) && encroacher != Index(-1)) {
         const double t = tet_with_sites(
@@ -123,10 +107,7 @@ auto propose_tet_subsegment_split(
                   acute_end(row.b));
             });
         if (t != 0.5)
-          numerator = std::min(
-              row.n1 - 1,
-              std::max(row.n0 + 1, row.n0 + std::int64_t(std::llround(
-                                                t * double(row.n1 - row.n0)))));
+          numerator = tet_subsegment_split_numerator(row, t);
       }
       const auto position = minted(head, tail, numerator, bits);
       if (!admitted(position))

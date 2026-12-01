@@ -133,9 +133,16 @@ auto flood_tet_cavity(Owner &owner, typename Owner::index_type seed,
       state_tet_cavity_facet(owner._links,
                              tet_facet(owner._corners[std::size_t(ticket) / 4],
                                        std::size_t(ticket) % 4));
+  // a facet the shrink restates is new only across a cell it gave back:
+  // every other was read on the boundary before and seen, and is not read
+  // again
+  auto &given = owner._given;
+  given.clear();
   if constexpr (Constrained)
-    for (;;) {
+    for (bool first = true;; first = false) {
       bool shrunk = false;
+      std::sort(given.begin(), given.end());
+      const std::size_t n_given = given.size();
       for (auto ticket : boundary) {
         const Index cell = Index(std::size_t(ticket) / 4);
         const std::size_t slot = std::size_t(ticket) % 4;
@@ -146,13 +153,18 @@ auto flood_tet_cavity(Owner &owner, typename Owner::index_type seed,
           wrapped = true;
           continue;
         }
-        if (open || tet_facet_sees(owner, cell, slot, site))
+        if (open ||
+            (!first && !std::binary_search(
+                           given.begin(),
+                           given.begin() + std::ptrdiff_t(n_given), cell)) ||
+            tet_facet_sees(owner, cell, slot, site))
           continue;
         if (barred(cell, slot)) {
           wrapped = true;
           continue;
         }
         const Index across = owner._neighbors[std::size_t(cell)][slot];
+        given.push_back(across);
         owner._states[std::size_t(across)] =
             owner._corners[std::size_t(across)][3] == Owner::infinite
                 ? tet_state::infinite
@@ -161,6 +173,7 @@ auto flood_tet_cavity(Owner &owner, typename Owner::index_type seed,
       }
       if (wrapped || !shrunk)
         break;
+      given.erase(given.begin(), given.begin() + std::ptrdiff_t(n_given));
       std::size_t kept = 0;
       for (auto cell : cavity)
         if (owner._states[std::size_t(cell)] == tet_state::dead)

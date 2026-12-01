@@ -20,26 +20,30 @@
 #include "./tet_projected_point.hpp"
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <utility>
 
 namespace tf::topology::cdt::dt3 {
 
-/// A point of `facet` off its rim near where the edge d e crosses its plane
-/// (`od`, `oe` their volumes), on the plane's lattice among the decision's
-/// `sites` (@ref tet_decision_sites) `coarse` bits apart: the crossing
-/// rounded in the reduced lattice basis, else the point nearest it on the
-/// nearest line holding one. The reduced basis is scale-free, so the lattice
-/// of a face read `coarse` bits shallower than its sites is the basis
-/// stepped `2^coarse` at a time from its first corner. Every point the
+/// A point of `facet` off its rim near the target `a + num / den`, `a` the
+/// first corner of its first triangle, on the plane's lattice among the
+/// decision's `sites` (@ref tet_decision_sites) `coarse` bits apart: the
+/// target rounded in the reduced lattice basis, else the point nearest it on
+/// the nearest line holding one. The reduced basis is scale-free, so the
+/// lattice of a face read `coarse` bits shallower than its sites is the
+/// basis stepped `2^coarse` at a time from its first corner. Every point the
 /// search states is read on the plane exactly, so a value past the
-/// lattice's headroom refuses rather than naming a point off the face.
+/// lattice's headroom refuses rather than naming a point off the face. The
+/// scan reads at most `lines` lines either side of the target's.
 template <typename Sites, typename Facet>
-auto tet_plane_lattice_point(
+auto tet_plane_lattice_point_near(
     const Sites &sites, const Facet &facet, const std::pair<int, int> &axes,
-    typename Sites::index_type d, typename Sites::index_type e,
-    const typename tf::exact::meta<typename Sites::int_type>::T2 &od,
-    const typename tf::exact::meta<typename Sites::int_type>::T2 &oe,
-    tf::exact::pt3<typename Sites::coord_type> &out, int coarse) -> bool {
+    const std::array<typename tf::exact::meta<typename Sites::int_type>::T3, 3>
+        &num,
+    const typename tf::exact::meta<typename Sites::int_type>::T2 &den,
+    tf::exact::pt3<typename Sites::coord_type> &out, int coarse,
+    std::int64_t lines = std::numeric_limits<std::int64_t>::max()) -> bool {
   using Int = typename Sites::int_type;
   using Coord = typename Sites::coord_type;
   using T1 = typename tf::exact::meta<Int>::T1;
@@ -51,8 +55,6 @@ auto tet_plane_lattice_point(
   const auto a = sites[std::size_t(plane[0])].pt;
   const auto b = sites[std::size_t(plane[1])].pt;
   const auto c = sites[std::size_t(plane[2])].pt;
-  const auto pd = sites[std::size_t(d)].pt;
-  const auto pe = sites[std::size_t(e)].pt;
   const auto abs2 = [](const T2 &x) { return x < T2(0) ? -x : x; };
   const auto gcd2 = [&abs2](T2 x, T2 y) {
     x = abs2(x);
@@ -127,11 +129,6 @@ auto tet_plane_lattice_point(
   }
   const v2 w{u1[1] * u2[2] - u1[2] * u2[1], u1[2] * u2[0] - u1[0] * u2[2],
              u1[0] * u2[1] - u1[1] * u2[0]};
-  const T2 den = od - oe;
-  std::array<T3, 3> num{};
-  for (std::size_t i = 0; i < 3; ++i)
-    num[i] =
-        T3(T1(pd[i]) - T1(a[i])) * T3(den) + T3(od) * T3(T1(pe[i]) - T1(pd[i]));
   const auto cross3 = [](const std::array<T3, 3> &x, const v2 &y) {
     return std::array<T3, 3>{x[1] * T3(y[2]) - x[2] * T3(y[1]),
                              x[2] * T3(y[0]) - x[0] * T3(y[2]),
@@ -253,7 +250,8 @@ auto tet_plane_lattice_point(
     }
     return found && state(best, j);
   };
-  for (T3 k(0); start + k <= high || start - k >= low; k = k + T3(1)) {
+  for (T3 k(0); (start + k <= high || start - k >= low) && k <= T3(lines);
+       k = k + T3(1)) {
     const T3 next = start + k * step, back = start - k * step;
     if (next >= low && next <= high && line(next))
       return true;
@@ -261,6 +259,33 @@ auto tet_plane_lattice_point(
       return true;
   }
   return false;
+}
+
+/// A point of `facet` off its rim near where the edge d e crosses its plane
+/// (`od`, `oe` their volumes), on the plane's lattice `coarse` bits apart
+/// (@ref tet_plane_lattice_point_near).
+template <typename Sites, typename Facet>
+auto tet_plane_lattice_point(
+    const Sites &sites, const Facet &facet, const std::pair<int, int> &axes,
+    typename Sites::index_type d, typename Sites::index_type e,
+    const typename tf::exact::meta<typename Sites::int_type>::T2 &od,
+    const typename tf::exact::meta<typename Sites::int_type>::T2 &oe,
+    tf::exact::pt3<typename Sites::coord_type> &out, int coarse) -> bool {
+  using Int = typename Sites::int_type;
+  using T1 = typename tf::exact::meta<Int>::T1;
+  using T2 = typename tf::exact::meta<Int>::T2;
+  using T3 = typename tf::exact::meta<Int>::T3;
+  const auto &plane = facet[0];
+  const auto a = sites[std::size_t(plane[0])].pt;
+  const auto pd = sites[std::size_t(d)].pt;
+  const auto pe = sites[std::size_t(e)].pt;
+  const T2 den = od - oe;
+  std::array<T3, 3> num{};
+  for (std::size_t i = 0; i < 3; ++i)
+    num[i] =
+        T3(T1(pd[i]) - T1(a[i])) * T3(den) + T3(od) * T3(T1(pe[i]) - T1(pd[i]));
+  return tet_plane_lattice_point_near(sites, facet, axes, num, den, out,
+                                      coarse);
 }
 
 } // namespace tf::topology::cdt::dt3

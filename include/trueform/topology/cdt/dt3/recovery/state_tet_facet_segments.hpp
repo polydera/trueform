@@ -48,9 +48,11 @@ namespace tf::topology::cdt::dt3 {
 /// looked up among them. The statement is a diff on the tables it is handed:
 /// `table` holds the segments already stated, `by_site` them per lower site
 /// (@ref tet_site_segments); an edge a segment `live(s)` still names holds
-/// keeps the first such id, and the edges none holds are appended in key
-/// order and chained at their lower sites, so a first statement over empty
-/// tables numbers the segments in key order. `scratch` is the caller's own
+/// keeps the first such id, an edge only a retired segment names takes that
+/// id back, stated in `scratch.revived` for the caller to revive, and the
+/// edges none names are appended in key order and chained at their lower
+/// sites, so a first statement over empty tables numbers the segments in key
+/// order. `scratch` is the caller's own
 /// tables for the pass (@ref tet_facet_segment_scratch).
 template <typename Segments, typename Faces, typename Link, typename Index,
           typename Live>
@@ -150,6 +152,7 @@ auto state_tet_facet_segments(const Segments &segments, const Faces &faces,
   }
   keys.erase_till_end(keys.begin() + m);
   auto &global_of = scratch.global_of;
+  scratch.revived.clear();
   global_of.allocate(m);
   auto &head = by_site.head;
   auto &tail = by_site.tail;
@@ -210,15 +213,22 @@ auto state_tet_facet_segments(const Segments &segments, const Faces &faces,
           if (a >= head.size())
             return;
           for (Index s = head[a]; s != Index(-1); s = next[std::size_t(s)])
-            if (table[std::size_t(s)] == keys[i] && live(s)) {
-              global_of[i] = s;
-              return;
+            if (table[std::size_t(s)] == keys[i]) {
+              // a live id answers; a tombstone answers where none is live
+              if (global_of[i] == Index(-1) || live(s))
+                global_of[i] = s;
+              if (live(s))
+                return;
             }
         },
         tf::checked);
-    for (std::size_t i = 0; i < m; ++i)
+    for (std::size_t i = 0; i < m; ++i) {
       if (global_of[i] == Index(-1))
         global_of[i] = Index(fresh++);
+      else if (!live(global_of[i]))
+        scratch.revived.push_back(global_of[i]);
+    }
+    std::sort(scratch.revived.begin(), scratch.revived.end());
   }
   table.reallocate(fresh);
   tf::parallel_for_each(

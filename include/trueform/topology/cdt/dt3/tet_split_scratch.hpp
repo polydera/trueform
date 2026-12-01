@@ -12,6 +12,7 @@
  */
 #pragma once
 #include "../../../core/buffer.hpp"
+#include "./recovery/tet_stamps.hpp"
 #include "./tet_facet_owner.hpp"
 #include <array>
 #include <cstddef>
@@ -44,20 +45,41 @@ template <typename Index> struct tet_split_seat {
   Index owner;
 };
 
+/// A facet between two cells a split makes, read from one side: the `row`
+/// and its `slot` holding the facet `key`.
+template <typename Index> struct tet_split_mate {
+  std::array<Index, 3> key;
+  Index row;
+  std::size_t slot;
+};
+
 /// The lists one split of the simplex a site lies in walks on: `old` the
-/// cells it replaces and `made` the cells it writes, `halves` the facets it
-/// divides, `outer` the facets it carries across, `rows` the rows it writes
-/// them in, `protect` the protections it seats and `owners` the stack rows a
-/// shared half inherits, each face with its layers (@ref
-/// split_tetrahedralization_site).
+/// cells it replaces, marked in `replaced`, and `made` the cells it writes,
+/// `halves` the facets it divides, `outer` the facets it carries across,
+/// `inner` the facets between its own cells, `rows` the rows it writes them
+/// in, `protect` the protections it seats and `owners` the stack rows a
+/// shared half inherits, each face with its layers, and `overs` the halves
+/// of a ring split beyond the site (@ref split_tetrahedralization_site).
 template <typename Index> struct tet_split_scratch {
   tf::buffer<Index> old;
+  tet_stamps replaced;
   tf::buffer<std::array<Index, 4>> made;
   tf::buffer<tet_split_half<Index>> halves;
   tf::buffer<tet_split_facet<Index>> outer;
+  tf::buffer<tet_split_mate<Index>> inner;
   tf::buffer<Index> rows;
   tf::buffer<tet_split_seat<Index>> protect;
   tf::buffer<tet_facet_owner<Index>> owners;
+  tf::buffer<std::array<Index, 4>> overs;
 };
+
+/// The position in `old` of the cell the split's made cell `i` lies in: the
+/// made cells cycle through the cells replaced, so a row replaced takes a
+/// cell of its own.
+template <typename Index>
+auto tet_split_source(const tet_split_scratch<Index> &split, std::size_t i)
+    -> std::size_t {
+  return i % split.old.size();
+}
 
 } // namespace tf::topology::cdt::dt3

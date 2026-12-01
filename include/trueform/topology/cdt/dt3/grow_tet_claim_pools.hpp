@@ -13,6 +13,7 @@
 #pragma once
 #include "../../../core/algorithm/parallel_for_each.hpp"
 #include "../../../core/views/sequence_range.hpp"
+#include "./reserve_tet_protection.hpp"
 #include "./tet_claim_rows_asked.hpp"
 #include "./tet_claim_stream.hpp"
 #include "./tet_claim_word.hpp"
@@ -70,6 +71,11 @@ auto grow_tet_claim_pools(Owner &owner, tet_claim_workspace<Index> &work,
   owner._neighbors.reallocate(count);
   owner._states.reallocate(count);
   owner._n_dead += count - live;
+  // a row a pool brings in carries its protection lane before any stream
+  // writes it: an owner that protects grows the lane at this barrier, never
+  // inside a write, which the streams run concurrently
+  if (owner._protected_slots.size())
+    reserve_tet_protection(owner);
   work.ownership.reallocate_and_initialize(count, tet_unowned);
   work.free_next.reallocate(count);
   tf::parallel_for_each(

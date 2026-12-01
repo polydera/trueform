@@ -11,6 +11,8 @@
  * Author: Žiga Sajovic
  */
 #pragma once
+#include "../../../../core/algorithm/parallel_copy.hpp"
+#include "../../../../core/algorithm/parallel_iota.hpp"
 #include "../../../../core/blocked_buffer.hpp"
 #include "../../../../core/config/verify.hpp"
 #include "../../../../core/faces.hpp"
@@ -20,6 +22,7 @@
 #include "../../../manifold_edge_link.hpp"
 #include "../clear_tet_written_rows.hpp"
 #include "../compact_tet_dead_rows.hpp"
+#include "../refine/state_tet_site_blocks.hpp"
 #include "../tet_execution_tuning.hpp"
 #include "../tet_owner_complex.hpp"
 #include "../tet_protected_count.hpp"
@@ -27,15 +30,14 @@
 #include "./check_tet_segment_fixpoint.hpp"
 #include "./measure_tet_phase_damage.hpp"
 #include "./recover_tet_segments.hpp"
-#include "./restore_tet_delaunay.hpp"
-#include "../../../../core/algorithm/parallel_copy.hpp"
-#include "../../../../core/algorithm/parallel_iota.hpp"
 #include "./regions/tet_patch_tables.hpp"
+#include "./restore_tet_delaunay.hpp"
 #include "./state_tet_facet_segments.hpp"
 #include "./tet_kept_rows.hpp"
 #include "./tet_refusing_cut.hpp"
 #include "./tet_segment_phase.hpp"
 #include "./tet_segment_status.hpp"
+#include "./ticket_tet_subsegment.hpp"
 #include <cstddef>
 #include <type_traits>
 
@@ -61,15 +63,20 @@ namespace tf::topology::cdt::dt3 {
 /// (@ref measure_tet_phase_damage): there the phase restores its own rows
 /// before phase F reads them (@ref restore_tet_delaunay) and records them no
 /// further, so that restoration's cascade and phase F's own work both run on
-/// a Delaunay complex. `phase.segment.restored_before_faces` states which
-/// ran. Returns false only when an append refused.
+/// a Delaunay complex; where the phase holds no regions of its own, that
+/// restoration runs on the sites' blocks (@ref state_tet_site_blocks),
+/// stated for it alone, its region order as valid a restoration as the
+/// serial one's. `phase.segment.restored_before_faces` states which ran.
+/// Returns false only when an append refused.
 ///
 /// The phase is a diff on the tables `phase` holds: the faces of `faces`
 /// that `due_faces` names are the ones due, their rims stated beside the
 /// standing ones as blocks `edge_block` tickets each face to, and `link`
 /// the link of their triangles alone, in the order due; only the segments
-/// that statement adds and the rows a standing segment lost are recovered;
-/// everything recovered before stays as it stands, its rows still recorded
+/// that statement adds and the rows a standing segment lost are recovered,
+/// a retired segment a rim names again revived with its chain, so its rows
+/// that still stand are kept; everything recovered before stays as it
+/// stands, its rows still recorded
 /// for the one restoration. A phase holding no rim yet is the whole surface
 /// on an unconstrained complex whose lane is empty.
 template <bool Parallel, typename Owner, typename Work, typename Segments,
@@ -159,6 +166,18 @@ auto recover_tet_segment_phase(
     for (std::size_t f = 0; f < due.size(); ++f)
       n_triangles += due[f].size();
   }
+  // a retired segment a rim names again is revived with its chain: its rows
+  // are ticketed again and due, so only the rows that no longer stand are
+  // recovered
+  for (const auto s : phase.facet_segments.revived) {
+    auto &segment = phase.segment;
+    segment.status[std::size_t(s)] = tet_segment_status::pending;
+    for (Index k = segment.first[std::size_t(s)]; k != Index(-1);
+         k = segment.subsegments[std::size_t(k)].next) {
+      ticket_tet_subsegment(segment, k);
+      segment.revisits.push_back(k);
+    }
+  }
   // THE PARTITION IS THE FIRST ENGAGED ROUND'S TO ASK FOR: a mesh no round
   // of which meets the threshold never asks, and states nothing.
   const auto partition = [&]() -> std::size_t {
@@ -176,16 +195,27 @@ auto recover_tet_segment_phase(
   owner._record_written = true;
   tet_owner_complex<Parallel, Owner, Work> complex(owner, work);
   const bool appended =
-      recover_tet_segments(complex, phase.segments, whole ? 0 : standing,
-                           depth, phase.segment, cut, partition);
+      recover_tet_segments(complex, phase.segments, whole ? 0 : standing, depth,
+                           phase.segment, cut, partition);
   const bool restores =
       appended && measure_tet_phase_damage(owner) >
                       tet_execution_tuning::phase_restore_density;
   phase.segment.restored_before_faces =
       (!whole && phase.segment.restored_before_faces) || restores;
   if (restores) {
-    phase.segment.unrestored +=
-        restore_tet_delaunay(owner, phase.segment, tet_kept_rows<Index>{});
+    auto &segment = phase.segment;
+    const bool asked = segment.n_regions >= 2 && segment.site_patches.size();
+    if (!asked) {
+      std::swap(segment.site_patches, phase.restore_patches);
+      state_tet_site_blocks(owner, segment, phase.restore_blocks,
+                            phase.restore_ids);
+    }
+    segment.unrestored +=
+        restore_tet_delaunay(owner, segment, tet_kept_rows<Index>{});
+    if (!asked) {
+      std::swap(segment.site_patches, phase.restore_patches);
+      segment.n_regions = 0;
+    }
     clear_tet_written_rows(owner);
   }
   if constexpr (tf::core::verification)

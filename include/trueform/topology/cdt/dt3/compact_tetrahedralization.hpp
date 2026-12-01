@@ -21,6 +21,7 @@
 #include "./assign_tet_compaction.hpp"
 #include "./canonical_tet_key.hpp"
 #include "./rank_tet_cells.hpp"
+#include "./recovery/open_tet_stamps.hpp"
 #include "./tet_facet_is_protected.hpp"
 #include "./tet_state.hpp"
 #include "./tetrahedralization_owner.hpp"
@@ -43,7 +44,9 @@ namespace tf::topology::cdt::dt3 {
 /// cell's corners are its key's, so the corner lane is read no more once
 /// the keys stand: the canonical copy writes the neighbors over it, then
 /// the corners from the keys over the neighbor lane, and the two lanes
-/// trade places.
+/// trade places. Every row lane keeps the room the rows grew into, the
+/// split's stamps included, so the rows the next append or split writes land
+/// in place rather than copy or restate the complex.
 template <bool Parallel = false, bool Canonical = false, typename Owner>
 auto compact_tetrahedralization(Owner &owner) -> void {
   using Index = typename Owner::index_type;
@@ -54,15 +57,22 @@ auto compact_tetrahedralization(Owner &owner) -> void {
   else
     live = assign_tet_compaction<Parallel>(owner);
   const std::size_t n_finite = owner._n_finite;
+  const std::size_t room = owner._states.capacity();
+  const auto open = [room, live](auto &lane, std::size_t width) {
+    lane.clear();
+    lane.reserve(width * room);
+    lane.allocate(width * live);
+  };
+  open_tet_stamps(owner._split.replaced, room);
   if constexpr (!Canonical) {
-    owner._corner_scratch.allocate(live);
-    owner._neighbor_scratch.allocate(live);
-    owner._state_scratch.allocate(live);
+    open(owner._corner_scratch, 1);
+    open(owner._neighbor_scratch, 1);
+    open(owner._state_scratch, 1);
   }
   const bool protects = owner._protected_slots.size() != 0;
   if (protects) {
-    owner._protected_scratch.allocate(live);
-    owner._owner_scratch.allocate(4 * live);
+    open(owner._protected_scratch, 1);
+    open(owner._owner_scratch, 4);
   }
   const auto copy_lanes =
       [&owner,
@@ -171,7 +181,7 @@ auto compact_tetrahedralization(Owner &owner) -> void {
   owner._site_cells.remap(owner._compaction, Owner::none);
   if (owner._record_written) {
     auto &at = owner._written_at;
-    at.allocate(live);
+    at.allocate(room);
     tf::parallel_fill(at, Owner::none);
     std::size_t kept = 0;
     for (std::size_t i = 0; i < owner._written.size(); ++i) {

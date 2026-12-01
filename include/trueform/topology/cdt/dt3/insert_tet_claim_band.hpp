@@ -42,8 +42,8 @@ namespace tf::topology::cdt::dt3 {
 /// measures the complex's rows per site, moves free rows to the streams
 /// holding fewer than their sites left ask for at that density, and grows
 /// the pools by what no stream could give; a round run in order after a
-/// barrier that moved and grew none ends the band, its sites left to the
-/// serial tail.
+/// barrier that moved and grew none, or one the barrier gave rows and that
+/// placed nothing, ends the band, its sites left to the serial tail.
 template <typename Owner, typename Index>
 auto insert_tet_claim_band(Owner &owner, tet_claim_workspace<Index> &work,
                            std::size_t begin, std::size_t end) -> void {
@@ -87,10 +87,14 @@ auto insert_tet_claim_band(Owner &owner, tet_claim_workspace<Index> &work,
       left += stream.end - stream.begin;
     if (!left)
       break;
+    const bool placed = left < before;
     const bool moved = pool();
-    if (!concurrent && !moved)
+    // a round run in order places every site its rows can take, so one that
+    // was given rows and placed none will place none later either: its
+    // sites are the serial tail's
+    if (!concurrent && (!moved || !placed))
       break;
-    concurrent = left < before && left > Tuning::serial_round_sites;
+    concurrent = placed && left > Tuning::serial_round_sites;
     ++owner._stats.pool_restarts;
   }
   if constexpr (tf::core::verification)

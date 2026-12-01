@@ -30,25 +30,32 @@ namespace tf::topology::cdt::dt3 {
 /// Spread a face's cover, named by `plane`, a triangle of it, from the
 /// pieces `entries` (sorted): across each the facet of the complex on the
 /// plane on the piece's side, then across each edge of a facet found that
-/// `entries` does not name the one other facet on the plane, each kept
-/// once. A facet found is appended to `tickets` as `4 cell + slot` from the
-/// lower of its two cells, an edge with no facet on the plane across it to
-/// `frontier` with the side the uncovered face lies on. The tickets it has
-/// taken, the facets it owes their edges and the stars it finds them
-/// through are the caller's own lists (@ref tet_face_cover_scratch). The
+/// neither `entries` nor `walls` (sorted) names the one other facet on the
+/// plane, each kept once. A spread from the rim walls nothing more; one from
+/// pieces inside the face is walled by its rim, which the face does not
+/// cross even where it folds over itself. A facet found is appended to
+/// `tickets` as `4 cell + slot` from the lower of its two cells, an edge
+/// with no facet on the plane across it to `frontier` with the side the
+/// uncovered face lies on. The tickets it has taken, the facets it owes
+/// their edges and the stars it finds them through are the caller's own
+/// lists (@ref tet_face_cover_scratch). The
 /// facet at position `p` of `tickets` is `scratch.due[p]`, read as its
 /// sides `u v`, `v x`, `x u`, and `scratch.adjacent[p]` names the facet of
-/// the cover across each, `-1` for none and `-2` for an entry, across which
-/// the spread does not walk. Every site is read in the decision's `sites` (@ref
-/// tet_decision_sites) on the projection `axes`.
-template <typename Owner, typename Sites, typename Index>
+/// the cover across each, `-1` for none and `-2` for an entry or a wall,
+/// across which the spread does not walk. Every site is read in the
+/// decision's `sites` (@ref tet_decision_sites) on the projection `axes`,
+/// and every edge is found through `find_edge(u, v, handle)`, a handle with
+/// `u` its org where it stands.
+template <typename Owner, typename Sites, typename Index, typename Walls,
+          typename FindEdge>
 auto spread_tet_face_cover(const Owner &owner, const Sites &sites,
                            const std::array<Index, 3> &plane,
                            const std::pair<int, int> &axes,
                            const tf::buffer<tet_rim_piece<Index>> &entries,
-                           tf::buffer<Index> &tickets,
+                           const Walls &walls, tf::buffer<Index> &tickets,
                            tf::buffer<tet_rim_piece<Index>> &frontier,
-                           tet_face_cover_scratch<Index> &scratch) -> void {
+                           tet_face_cover_scratch<Index> &scratch,
+                           const FindEdge &find_edge) -> void {
   using Int = typename Sites::int_type;
   using ref_t = tet_edge_ref<Index>;
   const auto pa = sites[std::size_t(plane[0])].pt;
@@ -61,14 +68,13 @@ auto spread_tet_face_cover(const Owner &owner, const Sites &sites,
   const auto flat = [&sites, &axes](Index s) {
     return tet_projected_point(sites[std::size_t(s)].pt, axes);
   };
-  const auto is_entry = [&entries](Index u, Index v) {
-    return std::binary_search(
-        entries.begin(), entries.end(),
-        tet_rim_piece<Index>{std::min(u, v), std::max(u, v), 0});
+  const auto is_entry = [&entries, &walls](Index u, Index v) {
+    const tet_rim_piece<Index> piece{std::min(u, v), std::max(u, v), 0};
+    return std::binary_search(entries.begin(), entries.end(), piece) ||
+           std::binary_search(walls.begin(), walls.end(), piece);
   };
   auto &hashed = scratch.hashed;
   auto &seen = scratch.seen;
-  auto &star = scratch.star;
   auto &due = scratch.due;
   auto &adjacent = scratch.adjacent;
   seen.clear();
@@ -100,7 +106,7 @@ auto spread_tet_face_cover(const Owner &owner, const Sites &sites,
   const auto across_plane = [&](Index u, Index v, const auto &accept, Index &x,
                                 Index &at) {
     ref_t handle{};
-    if (!find_tet_edge(owner, u, v, handle, star))
+    if (!find_edge(u, v, handle))
       return 0;
     auto spin = handle;
     do {
@@ -166,6 +172,23 @@ auto spread_tet_face_cover(const Owner &owner, const Sites &sites,
       }
     }
   }
+}
+
+/// The same, every edge found by the walk about its first end
+/// (@ref find_tet_edge) on the scratch's star.
+template <typename Owner, typename Sites, typename Index, typename Walls>
+auto spread_tet_face_cover(const Owner &owner, const Sites &sites,
+                           const std::array<Index, 3> &plane,
+                           const std::pair<int, int> &axes,
+                           const tf::buffer<tet_rim_piece<Index>> &entries,
+                           const Walls &walls, tf::buffer<Index> &tickets,
+                           tf::buffer<tet_rim_piece<Index>> &frontier,
+                           tet_face_cover_scratch<Index> &scratch) -> void {
+  spread_tet_face_cover(
+      owner, sites, plane, axes, entries, walls, tickets, frontier, scratch,
+      [&owner, &scratch](Index u, Index v, tet_edge_ref<Index> &handle) {
+        return find_tet_edge(owner, u, v, handle, scratch.star);
+      });
 }
 
 } // namespace tf::topology::cdt::dt3

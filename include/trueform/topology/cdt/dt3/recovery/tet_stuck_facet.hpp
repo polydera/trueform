@@ -16,7 +16,7 @@
 namespace tf::topology::cdt::dt3 {
 
 /// A facet the Lawson pass could not flip: a cell holding it and its
-/// corners, the reflex edge a b first, as the reference records them.
+/// corners, the reflex edge a b first.
 template <typename Index> struct tet_stuck_facet {
   Index cell;
   std::array<Index, 3> corners;

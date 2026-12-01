@@ -11,6 +11,7 @@
  * Author: Žiga Sajovic
  */
 #pragma once
+#include "../../../../core/buffer.hpp"
 #include "../../../../core/memory.hpp"
 #include "../../../../exact/meta.hpp"
 #include "../../../../exact/projection_axes.hpp"
@@ -23,6 +24,7 @@
 #include "../tet_site_position.hpp"
 #include "../tet_state.hpp"
 #include "../tet_with_sites.hpp"
+#include "./make_tet_facet_adjacency.hpp"
 #include "./tet_face_recovery.hpp"
 #include "./tet_face_status.hpp"
 #include "./tet_plane_normal.hpp"
@@ -81,8 +83,10 @@ auto check_tet_face_fixpoint(
       [](const tet_facet_owner<Index> &x, const tet_facet_owner<Index> &y) {
         return x.face < y.face || (x.face == y.face && x.key < y.key);
       });
-  const auto tiles = [&owned, &lane](const auto &sites, const auto &facet,
-                                     Index f) {
+  tf::buffer<std::array<Index, 3>> across;
+  tf::buffer<std::array<Index, 4>> sides;
+  const auto tiles = [&owned, &lane, &across,
+                      &sides](const auto &sites, const auto &facet, Index f) {
     using Int = typename std::decay_t<decltype(sites)>::int_type;
     using T2 = typename tf::exact::meta<Int>::T2;
     const auto &first = facet[0];
@@ -101,6 +105,8 @@ auto check_tet_face_fixpoint(
         [](const tet_facet_owner<Index> &x, const tet_facet_owner<Index> &y) {
           return x.face < y.face;
         });
+    make_tet_facet_adjacency(facet, across, sides);
+    Index hint = 0;
     for (auto at = held.first; at != held.second; ++at) {
       const auto &key = at->key;
       if (!std::binary_search(lane.begin(), lane.end(), key))
@@ -108,7 +114,7 @@ auto check_tet_face_fixpoint(
       for (auto site : key)
         if (tet_orient3d_sign<Int>(a, b, c, sites[std::size_t(site)].pt) != 0)
           return false;
-      if (!tet_triangle_in_facet(sites, facet, axes, key))
+      if (!tet_triangle_in_facet(sites, facet, axes, key, across, hint))
         return false;
       covered =
           covered + T2(at->layers) * tet_projected_area2(sites, axes, key[0],

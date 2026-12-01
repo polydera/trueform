@@ -64,9 +64,11 @@ auto prepare_tet_segments(const DT &dt, const Segments &segments,
     recovery.flip_recovered = 0;
     recovery.search_recovered = 0;
     recovery.split_rows = 0;
+    recovery.coplanar = 0;
     recovery.crossing_rows = 0;
     recovery.round = 0;
     recovery.flips.hull_barred = 0;
+    recovery.flips.search_capped = 0;
     recovery.row_heads.clear();
   }
   recovery.status.reallocate(n);

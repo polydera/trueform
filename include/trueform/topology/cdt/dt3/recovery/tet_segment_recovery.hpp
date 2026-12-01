@@ -16,17 +16,18 @@
 #include "../tet_edge_star.hpp"
 #include "../tet_flip_scratch.hpp"
 #include "../tet_site_candidate.hpp"
+#include "./regions/tet_round_workspace.hpp"
 #include "./tet_crossing_due.hpp"
+#include "./tet_facet_visit.hpp"
 #include "./tet_row_link.hpp"
 #include "./tet_segment_end.hpp"
 #include "./tet_segment_status.hpp"
 #include "./tet_site_cell_scratch.hpp"
-#include "./tet_star_stamps.hpp"
-#include "./regions/tet_round_workspace.hpp"
 #include "./tet_stuck_facet.hpp"
 #include "./tet_subsegment.hpp"
 #include "./tet_subsegment_query.hpp"
 #include "./tet_subsegment_split.hpp"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -83,9 +84,9 @@ namespace tf::topology::cdt::dt3 {
 /// being its first corner's patch (@ref tet_row_admits) — appended to as the
 /// frontier mints, and `n_regions` is the regions the partition named at the
 /// first round that engaged
-/// (@ref tet_execution_tuning::region_triangles the grain), `round_work` the workspace one
-/// round of them walks on and `region_left` the positions the admission
-/// stopped, which the round runs itself in queue order
+/// (@ref tet_execution_tuning::region_triangles the grain), `round_work` the
+/// workspace one round of them walks on and `region_left` the positions the
+/// admission stopped, which the round runs itself in queue order
 /// (@ref run_tet_region_round), `region_left_records` the restoration's own
 /// records the admission stopped, `region_seeds` the restoration's rows one
 /// sweep divides; `region_tasks` and `region_deferred` count
@@ -101,13 +102,27 @@ namespace tf::topology::cdt::dt3 {
 /// (@ref tet_edge_slot), set when a removal of that edge failed with the row
 /// in its ring and cleared when the owner records a write of the row, a
 /// ring's hull cells following from its finite ones; it lives one
-/// restoration, which empties it as it leaves. `passes_capped` counts the
+/// restoration, a row's bits read only where `tried_stamps` holds that
+/// restoration's `tried_stamp`, so no restoration clears or refills it and
+/// one costs the rows it reaches. `passes_capped` counts the
 /// rows whose walk spent the turns a walk may take, each refusing its
-/// segment as `passes` (@ref recover_tet_edge_by_flips). `unrestored` counts the
-/// edges a restoration left not locally Delaunay, and
+/// segment as `passes` (@ref recover_tet_edge_by_flips), and `coplanar` the
+/// rows refused in the plane of a protected facet (@ref recover_tet_segments).
+/// `unrestored` counts
+/// the edges a restoration left not locally Delaunay, and
 /// `restored_before_faces` states that phase S restored its own rows rather
 /// than leave them to the one restoration after the region labeling
 /// (@ref recover_tet_segment_phase).
+///
+/// `sweeps_facets` asks every restoration to sweep the protected facets of
+/// `facet_rows` — the rows a writer that divides a facet names; a star
+/// inside the domain changes none — (@ref sweep_tet_facet_edges) on
+/// `facet_queue` (@ref tet_facet_visit), counting its flips in
+/// `facet_flips` and the facets it left refused in `facet_refusals`;
+/// `facet_refused` holds the facets a pass refused, `facet_star` the search
+/// that finds a visit's facet again, and under verification
+/// `facet_refused_edges` the edges refused and `facet_read` every facet the
+/// sweep read.
 ///
 /// `due` holds the constraints a cut made due (@ref tet_crossing_due).
 /// `collapse_link` and `collapse_rows` are the lists a collapse of a site
@@ -163,6 +178,8 @@ template <typename Index, typename Coord> struct tet_segment_recovery {
   tf::buffer<tet_stuck_facet<Index>> stuck_next;
   tet_crossing_due<Index> due;
   tf::buffer<std::uint8_t> tried;
+  tf::buffer<std::uint32_t> tried_stamps;
+  std::uint32_t tried_stamp = 0;
   tf::buffer<Index> collapse_link;
   tf::buffer<Index> collapse_rows;
   std::size_t flip_recovered = 0;
@@ -172,12 +189,22 @@ template <typename Index, typename Coord> struct tet_segment_recovery {
   std::size_t shell_splits = 0;
   std::size_t unrestored = 0;
   std::size_t passes_capped = 0;
+  std::size_t coplanar = 0;
   std::size_t first_minted = 0;
   std::size_t site_budget = std::numeric_limits<std::size_t>::max();
   Coord reach = 0;
   tf::buffer<char> steiner;
   bool deepens = false;
   bool restored_before_faces = false;
+  bool sweeps_facets = false;
+  tf::buffer<Index> facet_rows;
+  tf::buffer<tet_facet_visit<Index>> facet_queue;
+  std::size_t facet_flips = 0;
+  std::size_t facet_refusals = 0;
+  tf::buffer<tet_facet_visit<Index>> facet_refused;
+  tf::buffer<std::array<Index, 2>> facet_refused_edges;
+  tf::buffer<tet_facet_visit<Index>> facet_read;
+  tet_edge_star<Index> facet_star;
   Index round = 0;
 };
 

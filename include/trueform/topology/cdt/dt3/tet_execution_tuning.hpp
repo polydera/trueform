@@ -29,6 +29,9 @@ struct tet_execution_tuning {
   /// Delaunay complex holds about 6.8 cells per site in general position,
   /// and the lanes grow past the reserve where it holds more.
   static constexpr std::size_t reserve_per_site = 8;
+  /// The cells a round's crowding grid may hold densely, over every level:
+  /// past it the grid is read by searching its records.
+  static constexpr std::size_t crowd_dense_cells = 1u << 26;
   /// A round of a band that leaves no more sites than this, or inserts none,
   /// is followed by a round that runs the streams one after another.
   static constexpr std::size_t serial_round_sites = 64;
@@ -38,6 +41,23 @@ struct tet_execution_tuning {
   /// the band absorb the difference by measuring again.
   static constexpr double asked_rows_margin = 1.125;
   static constexpr std::size_t asked_rows_floor = 128;
+  /// The size path's band: a pass cuts its pending points into ranges of
+  /// this many, one stream each; at igea x1.1 the ranges stay wide enough
+  /// that a pass defers about a third of its points to the next.
+  static constexpr std::size_t band_range_proposals = 4096;
+  static constexpr std::size_t band_level_chunk = 4096;
+  static constexpr std::size_t crowd_merge_cells = 16384;
+  /// A round enters without the ladder when the last round's widest pass
+  /// wrote its stars over cavities of at most this many cells on average:
+  /// the ladder exists for a coarse complex. igea x1.1 measures 54 at its
+  /// first round's widest pass, against 900 to 5300 in that round's serial
+  /// prefix, and 17 to 44 in every round after.
+  static constexpr std::size_t band_dense_cavity = 64;
+  /// The leftovers' passes fall in range count by this factor, to one.
+  static constexpr std::size_t band_tail_fall = 4;
+  /// The pack thins along the curve in runs of this many points, scanned
+  /// apart.
+  static constexpr std::size_t band_thinning_chunk = 4096;
   /// The rows one block of a blocked count-and-write pass scans, and the
   /// block count below which such a pass runs serially.
   static constexpr std::size_t scan_block_rows = 4096;
@@ -49,6 +69,12 @@ struct tet_execution_tuning {
   /// its segment, and 21017 rows is the most any task of the corpus was
   /// measured to touch. The cap states only that the walk is finite.
   static constexpr std::size_t recovery_walk_passes = 65536;
+  /// The rings one removal's flip search may enter (@ref flip_tet_ring): the
+  /// search recurses into the link's reflex edges level by level, so past the
+  /// automatic levels its work is the product of the stars it meets, finite
+  /// and unbounded; a removal past the budget refuses, and the segment takes
+  /// the split path. The cap states only that a removal is finite.
+  static constexpr std::size_t recovery_search_rings = 1u << 20;
 
   /// The passes one face's chain may take before the face refuses as
   /// `capped` (@ref recover_tet_face_phase): a pass either reads the cover
@@ -96,6 +122,32 @@ struct tet_execution_tuning {
   /// faces moved, at most this many; a census it cuts short counts the faces
   /// its last round moved as refused collapses.
   static constexpr std::size_t census_rounds = 8;
+  /// The rounds a refinement runs at most (@ref refine_tet_complex). A round
+  /// that admits nothing or a site budget spent ends it before; the cap
+  /// states only that the rounds are finite.
+  static constexpr std::size_t refinement_rounds = 64;
+  /// The proposals a refinement's wave takes per hardware thread of the
+  /// machine (@ref run_tet_refinement_round), measured on igea against 16
+  /// and 128: a count of the machine, so one machine states one wave at any
+  /// worker count.
+  static constexpr std::size_t refinement_wave_per_thread = 32;
+  /// The cells a wave's flood takes before its proposal is inserted alone
+  /// after the wave's election (@ref run_tet_refinement_round): the one bound
+  /// on a wave's memory, measured on igea against 64, 1024 and 4096.
+  static constexpr std::size_t refinement_wave_cavity_bound = 256;
+  /// The cells about an in-facet edge @ref flip_tet_facet_edge reads before
+  /// it refuses.
+  static constexpr std::size_t facet_flip_ring = 16;
+  /// THE FLOOR: the share of the input's diameter within which no refinement
+  /// split stands of an existing site (@ref split_tet_encroached_features);
+  /// a feature whose split would stand that close is retired. Finitely many
+  /// sites stand pairwise this far apart in a bounded domain, so the
+  /// refinement ends on every input.
+  static constexpr double refinement_floor_share = 1e-8;
+  /// The blocks a refinement's partition states per hardware thread of the
+  /// machine (@ref state_tet_site_blocks): a count of the machine, not
+  /// of the arena, so one machine states one partition at any worker count.
+  static constexpr std::size_t refinement_regions_per_thread = 2;
   /// The live rows phase S records per live row of the complex
   /// (@ref measure_tet_phase_damage) above which it restores its own rows
   /// before phase F reads them, instead of leaving one restoration to follow

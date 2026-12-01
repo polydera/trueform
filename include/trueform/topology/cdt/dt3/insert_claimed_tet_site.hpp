@@ -11,12 +11,13 @@
  * Author: Žiga Sajovic
  */
 #pragma once
-#include "./discover_claimed_tet_cavity.hpp"
+#include "./discover_owned_tet_cavity.hpp"
 #include "./keep_taken_tet_edges.hpp"
-#include "./locate_claimed_tet.hpp"
+#include "./locate_owned_tet.hpp"
 #include "./record_tet_killed_edges.hpp"
 #include "./release_tet_cells.hpp"
 #include "./take_claimed_tet_rows.hpp"
+#include "./tet_claim_ownership.hpp"
 #include "./tet_claim_scratch.hpp"
 #include "./tet_claim_word.hpp"
 #include "./tet_claim_workspace.hpp"
@@ -35,12 +36,14 @@ auto insert_claimed_tet_site(Owner &owner, tet_claim_workspace<Index> &work,
     -> tet_claim_result {
   scratch.held.clear();
   scratch.rows.clear();
-  const auto seed =
-      locate_claimed_tet(owner, work, worker, site, hint, scratch);
+  const tet_claim_ownership<Owner, Index> own{owner, work, worker, scratch};
+  const auto seed = locate_owned_tet(owner, own, site, hint);
   if (seed < 0)
     return tet_claim_result::interference;
   const bool discovered =
-      discover_claimed_tet_cavity(owner, work, worker, site, seed, scratch);
+      discover_owned_tet_cavity(owner, own, site, seed, scratch.cavity,
+                                scratch.entered, scratch.boundary,
+                                work.links[worker]) == tet_discovery::found;
   // An attempt holds the walk's cell and the hull mates it listed, its
   // cavity and its boundary; a boundary cell stands there once per facet, so
   // it is let go only while it still names this stream.

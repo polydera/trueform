@@ -14,6 +14,7 @@
 #include "../../../core/buffer.hpp"
 #include "../../../core/config/verify.hpp"
 #include "../../../core/none.hpp"
+#include "./merge_tet_shared_owners.hpp"
 #include "./recovery/enter_tet_site_star.hpp"
 #include "./recovery/gather_tet_star.hpp"
 #include "./recovery/open_tet_stamps.hpp"
@@ -43,8 +44,8 @@ template <typename Index> struct tet_retired_facet {
 /// face owns loses that owner — a facet it owns alone ceases to be
 /// protected on both its cells, and a stack drops the face's row, holding
 /// what is left as one owner where one row of one layer is, as a stack where
-/// more is, or ceasing to be protected where none is; a protected facet the
-/// complex does not hold drops it alike. The cells stay as they are.
+/// more is, or ceasing to be protected where none is. The cells stay as they
+/// are.
 ///
 /// The facets are reached from the faces: `sites_of(face, emit)` states the
 /// sites of each retired face's rim, and from every site reached the cells
@@ -55,8 +56,11 @@ template <typename Index> struct tet_retired_facet {
 /// its position holds it: a site a collapse retired holds no cell and no
 /// facet, and is passed. O(the stars of the sites reached +
 /// k log k) for the k facets taken — the retired faces' facets and their
-/// corners' stars, never the complex. `facets` is the caller's scratch; the
-/// walk is the owner's (`_retire`).
+/// corners' stars, never the complex — the stacks the retired faces leave
+/// and the lone stacks they leave behind are stated in two merges
+/// (@ref merge_tet_shared_owners), each one pass over the shared table where
+/// a stack changed. `facets` is the caller's scratch; the walk is the
+/// owner's (`_retire`).
 template <typename Owner, typename SitesOf>
 auto retire_tet_faces(
     Owner &owner, const tf::buffer<typename Owner::index_type> &retired,
@@ -85,7 +89,7 @@ auto retire_tet_faces(
                                                                   serial);
   auto &walk = owner._retire;
   open_tet_stamps(walk.sites, tet_site_count(owner));
-  open_tet_star_stamps(complex, walk.stars);
+  auto &stars = open_tet_star_stamps(complex);
   auto &queue = walk.queue;
   queue.clear();
   const auto reach = [&walk, &queue](Index site) {
@@ -107,7 +111,7 @@ auto retire_tet_faces(
       stands = stands || corner == site;
     if (!stands)
       continue;
-    gather_tet_star(complex, site, from, walk.stars, star);
+    gather_tet_star(complex, site, from, stars, star);
     for (const Index row : star) {
       const auto cell = std::size_t(row);
       const auto corners = owner._corners[cell];
@@ -137,63 +141,44 @@ auto retire_tet_faces(
   facets.erase_till_end(std::unique(
       facets.begin(), facets.end(),
       [](const auto &x, const auto &y) { return x.ticket == y.ticket; }));
-  auto &shared = owner._shared;
-  shared.erase_till_end(std::remove_if(
-      shared.begin(), shared.end(),
-      [&is_retired](const auto &row) { return is_retired(row.face); }));
-  const auto single = [&owner](const std::array<Index, 3> &key) {
-    const auto stack = tet_shared_owners(owner, key);
-    return stack.second - stack.first == 1 && stack.first->layers == 1
-               ? stack.first->face
-           : stack.first == stack.second ? Index(-1)
-                                         : Owner::shared_owner;
+  auto &leaving = owner._shared_leaving;
+  const auto key_of = [&owner](Index ticket) {
+    return tet_facet_key(owner._corners[std::size_t(ticket) / 4],
+                         std::size_t(ticket) % 4);
   };
-  bool lone = false;
+  // the retired faces' rows leave every stack the walk reached
+  const auto leave_retired = [&owner, &leaving,
+                              &is_retired](const std::array<Index, 3> &key) {
+    const auto stack = tet_shared_owners(owner, key);
+    for (auto at = stack.first; at != stack.second; ++at)
+      if (is_retired(at->face))
+        leaving.push_back(*at);
+  };
+  for (const auto &facet : facets)
+    if (facet.was == Owner::shared_owner)
+      leave_retired(key_of(facet.ticket));
+  merge_tet_shared_owners(owner);
+  // a stack left with one row of one layer is that face's alone
+  const auto single = [&owner, &leaving](const std::array<Index, 3> &key) {
+    const auto stack = tet_shared_owners(owner, key);
+    if (stack.second - stack.first == 1 && stack.first->layers == 1) {
+      leaving.push_back(*stack.first);
+      return stack.first->face;
+    }
+    return stack.first == stack.second ? Index(-1) : Owner::shared_owner;
+  };
   for (const auto &facet : facets) {
     const Index cell = Index(std::size_t(facet.ticket) / 4);
     const std::size_t slot = std::size_t(facet.ticket) % 4;
     Index left = Owner::none;
     if (facet.was == Owner::shared_owner) {
-      left = single(tet_facet_key(owner._corners[std::size_t(cell)], slot));
+      left = single(key_of(facet.ticket));
       if (left == Owner::shared_owner)
         continue;
-      lone = lone || left >= 0;
     }
     state_tet_facet_protection(owner, cell, slot, left >= 0, left);
   }
-  auto &unheld = owner._protected_unheld;
-  std::size_t kept = 0;
-  for (std::size_t i = 0; i < unheld.size(); ++i) {
-    auto row = unheld[i];
-    if (row.face == Owner::shared_owner) {
-      const Index left = single(row.key);
-      if (left == Owner::shared_owner) {
-        unheld[kept++] = row;
-        continue;
-      }
-      lone = lone || left >= 0;
-      if (left < 0)
-        continue;
-      row.face = left;
-    } else if (row.face >= 0 && is_retired(row.face)) {
-      continue;
-    }
-    unheld[kept++] = row;
-  }
-  unheld.erase_till_end(unheld.begin() + std::ptrdiff_t(kept));
-  if (lone) {
-    std::size_t at = 0;
-    for (std::size_t r = 0; r < shared.size();) {
-      std::size_t end = r + 1;
-      while (end < shared.size() && shared[end].key == shared[r].key)
-        ++end;
-      if (end - r > 1 || shared[r].layers > 1)
-        for (std::size_t k = r; k < end; ++k)
-          shared[at++] = shared[k];
-      r = end;
-    }
-    shared.erase_till_end(shared.begin() + std::ptrdiff_t(at));
-  }
+  merge_tet_shared_owners(owner);
   if constexpr (tf::core::verification) {
     const std::size_t rows = std::min(std::size_t(owner._corners.size()),
                                       owner._protected_slots.size());
@@ -205,13 +190,20 @@ auto retire_tet_faces(
         if (!tet_facet_is_protected(owner, Index(cell), slot))
           continue;
         const Index who = owner._owners[4 * cell + slot];
-        owned = owned || (who >= 0 && is_retired(who)) ||
-                (who == Owner::shared_owner &&
-                 single(tet_facet_key(owner._corners[cell], slot)) !=
-                     Owner::shared_owner);
+        if (who >= 0) {
+          owned = owned || is_retired(who);
+          continue;
+        }
+        if (who != Owner::shared_owner)
+          continue;
+        const auto stack =
+            tet_shared_owners(owner, tet_facet_key(owner._corners[cell], slot));
+        owned = owned ||
+                (stack.second - stack.first < 2 &&
+                 (stack.first == stack.second || stack.first->layers == 1));
       }
     }
-    for (const auto &row : shared)
+    for (const auto &row : owner._shared)
       owned = owned || is_retired(row.face);
     tf::core::verify(!owned, "no protected facet is owned by a retired face, "
                              "and every stack holds two owners or two layers");

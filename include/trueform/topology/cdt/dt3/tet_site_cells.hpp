@@ -97,6 +97,18 @@ public:
       ;
   }
 
+  /// Settle the slot on `cell` where what it holds is no longer `valid` or
+  /// stands above `cell`: the least of the valid cells offered, the slot's
+  /// own among them while it stays valid, whatever the order of the offers.
+  template <typename Valid>
+  auto settle(std::size_t site, Index cell, const Valid &valid) -> void {
+    Index held = _slots[site].load(std::memory_order_relaxed);
+    while (!(valid(held) && held <= cell) &&
+           !_slots[site].compare_exchange_weak(held, cell,
+                                               std::memory_order_relaxed))
+      ;
+  }
+
   auto load(std::size_t site) const -> Index {
     return _slots[site].load(std::memory_order_relaxed);
   }

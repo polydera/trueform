@@ -11,12 +11,12 @@
  * Author: Žiga Sajovic
  */
 #pragma once
-#include "../../../../../core/buffer.hpp"
-#include <algorithm>
-#include "../../tet_execution_tuning.hpp"
-#include "../../../../../core/views/sequence_range.hpp"
-#include "../../../../../core/checked.hpp"
 #include "../../../../../core/algorithm/parallel_for_each.hpp"
+#include "../../../../../core/buffer.hpp"
+#include "../../../../../core/checked.hpp"
+#include "../../../../../core/views/sequence_range.hpp"
+#include "../../tet_execution_tuning.hpp"
+#include <algorithm>
 #include <cstddef>
 
 namespace tf::topology::cdt::dt3 {
@@ -45,9 +45,8 @@ auto bucket_tet_due_rows(std::size_t due, const PatchOf &patch_of,
     return patch < 0 || std::size_t(patch) >= n_regions ? n_regions
                                                         : std::size_t(patch);
   };
-  const std::size_t blocks =
-      (due + tet_execution_tuning::scan_block_rows - 1) /
-      tet_execution_tuning::scan_block_rows;
+  const std::size_t blocks = (due + tet_execution_tuning::scan_block_rows - 1) /
+                             tet_execution_tuning::scan_block_rows;
   cursor.allocate_and_initialize(blocks * buckets + buckets, Index(0));
   tf::parallel_for_each(
       tf::make_sequence_range(blocks),
@@ -58,7 +57,7 @@ auto bucket_tet_due_rows(std::size_t due, const PatchOf &patch_of,
         for (std::size_t at = from; at < to; ++at)
           ++cursor[block * buckets + bucket(at)];
       },
-      tf::checked);
+      tf::checked(tet_execution_tuning::serial_scan_blocks));
   offsets.allocate_and_initialize(buckets + 1, Index(0));
   {
     Index running = 0;
@@ -83,7 +82,7 @@ auto bucket_tet_due_rows(std::size_t due, const PatchOf &patch_of,
           order[std::size_t(cursor[block * buckets + bucket(at)]++)] =
               Index(at);
       },
-      tf::checked);
+      tf::checked(tet_execution_tuning::serial_scan_blocks));
 }
 
 } // namespace tf::topology::cdt::dt3

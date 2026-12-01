@@ -29,8 +29,8 @@ template <typename Index> struct tet_facet_segment_record {
 /// edges with `record_scratch` and `runs` the bucketing's own
 /// (@ref bucket_tet_records), `counts` its blocked counts, `segment_at` the
 /// segment every stated edge names among the statement's own `keys`, and
-/// `global_of` each of those keys' id in the table
-/// (@ref state_tet_facet_segments).
+/// `global_of` each of those keys' id in the table, and `revived` the ids a
+/// key found retired, in ascending order (@ref state_tet_facet_segments).
 template <typename Index> struct tet_facet_segment_scratch {
   tf::buffer<Index> facet_of;
   tf::buffer<Index> first;
@@ -41,6 +41,7 @@ template <typename Index> struct tet_facet_segment_scratch {
   tf::buffer<Index> segment_at;
   tf::buffer<std::array<Index, 2>> keys;
   tf::buffer<Index> global_of;
+  tf::buffer<Index> revived;
 };
 
 } // namespace tf::topology::cdt::dt3

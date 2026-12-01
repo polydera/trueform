@@ -14,7 +14,6 @@
 #include "../../../core/buffer.hpp"
 #include "./recovery/tet_stuck_facet.hpp"
 #include "./tet_edge_ref.hpp"
-#include "./recovery/tet_star_stamps.hpp"
 #include "./tet_edge_star.hpp"
 #include "./tet_execution_tuning.hpp"
 #include "./tet_round_state.hpp"
@@ -47,23 +46,22 @@ template <typename Index> struct tet_ring_entry {
 
 /// The scratch every flip removal walks on: the rows it touched the ring
 /// counts of, so it can leave none standing (@ref tet_ring_count,
-/// @ref tet_ring_release — the counts themselves are the complex's lane); the arena the rings live in, a stack of spans; the cells a removal
-/// made, when asked; the edges held as segments for one face's recovery; and
-/// the limits — the link level a removal may reach, `-1` for the automatic
-/// level, which rises round by round, and the ring size past which an edge is
-/// left alone, `-1` for none; `hull_barred`, the rings a hull cell kept
-/// from flipping, counted across every removal since the segments were first
-/// stated (@ref prepare_tet_segments); `tickets` the facets a restoration
-/// sweep still owes and `stuck` the ones it could not flip, both the task's
-/// own where a round runs the regions beside each other, and `star` with its
-/// `star_stamps` the walk's own gather — EVERY SCRATCH A TASK TOUCHES IS
-/// ITS REGION'S, a stamp being no row and so no admission's to guard;
-/// `walk_passes` the
-/// turns one walk of a segment may take and `walk_capped` the walks that
-/// spent them, read as a delta by the tier that refuses the row; and
-/// `round` what a
-/// region's flips take and write while a round runs the regions beside each
-/// other (@ref tet_round_state).
+/// @ref tet_ring_release — the counts themselves are the complex's lane); the
+/// arena the rings live in, a stack of spans; the cells a removal made, when
+/// asked; the edges held as segments for one face's recovery; and the limits —
+/// the link level a removal may reach, `-1` for the automatic level, which
+/// rises round by round, and the ring size past which an edge is left alone,
+/// `-1` for none; `hull_barred`, the rings a hull cell kept from flipping,
+/// counted across every removal since the segments were first stated (@ref
+/// prepare_tet_segments); `tickets` the facets a restoration sweep still owes
+/// and `stuck` the ones it could not flip, both the task's own where a round
+/// runs the regions beside each other, and `star` the walk's own gather — EVERY
+/// SCRATCH A TASK TOUCHES IS ITS REGION'S; `walk_passes` the turns one walk of
+/// a segment may take and `walk_capped` the walks that spent them, read as a
+/// delta by the tier that refuses the row; `search_steps` the rings one
+/// removal's search has entered, at most `search_budget`, and `search_capped`
+/// the removals that spent it; and `round` what a region's flips take and write
+/// while a round runs the regions beside each other (@ref tet_round_state).
 template <typename Index> struct tet_flip_scratch {
   tf::buffer<Index> touched;
   tf::buffer<tet_ring_entry<Index>> arena;
@@ -73,11 +71,13 @@ template <typename Index> struct tet_flip_scratch {
   int star_limit = -1;
   std::size_t walk_passes = tet_execution_tuning::recovery_walk_passes;
   std::size_t walk_capped = 0;
+  std::size_t search_steps = 0;
+  std::size_t search_budget = tet_execution_tuning::recovery_search_rings;
+  std::size_t search_capped = 0;
   std::size_t hull_barred = 0;
   tf::buffer<Index> tickets;
   tf::buffer<tet_stuck_facet<Index>> stuck;
   tet_edge_star<Index> star;
-  tet_star_stamps star_stamps;
   tet_round_state<Index> round;
 };
 

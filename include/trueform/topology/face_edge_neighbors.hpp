@@ -1,19 +1,22 @@
 /*
-* Copyright (c) 2025 XLAB
-* All rights reserved.
-*
-* This file is part of trueform (trueform.polydera.com)
-*
-* Licensed for noncommercial use under the PolyForm Noncommercial
-* License 1.0.0.
-* Commercial licensing available via info@polydera.com.
-*
-* Author: Žiga Sajovic
-*/
+ * Copyright (c) 2025 XLAB
+ * All rights reserved.
+ *
+ * This file is part of trueform (trueform.polydera.com)
+ *
+ * Licensed for noncommercial use under the PolyForm Noncommercial
+ * License 1.0.0.
+ * Commercial licensing available via info@polydera.com.
+ *
+ * Author: Žiga Sajovic
+ */
 #pragma once
 #include "../core/static_size.hpp"
 #include "./edge_id_in_face.hpp"
 #include "./face_membership_like.hpp"
+#include <algorithm>
+#include <cstddef>
+#include <functional>
 
 namespace tf {
 namespace topology {
@@ -40,6 +43,40 @@ auto face_edge_neighbors(std::integral_constant<std::size_t, 3>,
       }
       ++it1;
     }
+  }
+}
+/// The same faces of a triangle's edge, read from its lighter end: the
+/// shorter of the two descending memberships walked and each of its faces
+/// searched in the longer, so an edge at a hub costs its lighter end. A
+/// face both name k0 and k1 times is applied min(k0, k1) times, in
+/// descending order, as the merge applies them. A builder takes it for the
+/// faces at a hub and the merge for every other face.
+template <typename Policy, typename Index, typename Range, typename F>
+auto face_edge_neighbors_searched(const tf::face_membership_like<Policy> &blink,
+                                  const Range &, Index face_id, const Index &v0,
+                                  const Index &v1, const F &apply) -> void {
+  const auto &range0 = blink[v0];
+  const auto &range1 = blink[v1];
+  const bool first_short = range0.size() < range1.size();
+  auto it = first_short ? range0.begin() : range1.begin();
+  const auto end = first_short ? range0.end() : range1.end();
+  const auto long_begin = first_short ? range1.begin() : range0.begin();
+  const auto long_end = first_short ? range1.end() : range0.end();
+  while (it != end) {
+    const Index face = Index(*it);
+    std::size_t run = 0;
+    while (it != end && Index(*it) == face) {
+      ++it;
+      ++run;
+    }
+    if (face == face_id)
+      continue;
+    const auto held =
+        std::equal_range(long_begin, long_end, *(it - 1), std::greater<>{});
+    for (std::size_t k = std::min(run, std::size_t(held.second - held.first));
+         k; --k)
+      if (apply(face))
+        return;
   }
 }
 template <std::size_t N, typename Policy, typename Index, typename Range,
@@ -117,8 +154,9 @@ auto face_edge_neighbors(std::integral_constant<std::size_t, N>,
 /// @param face_id The face containing the edge.
 /// @param v0 One endpoint of the edge.
 /// @param v1 The other endpoint of the edge.
-/// @param apply Function called with each neighbor face ID. Return true to stop.
-template <typename Index,typename Policy, typename Range, typename F>
+/// @param apply Function called with each neighbor face ID. Return true to
+/// stop.
+template <typename Index, typename Policy, typename Range, typename F>
 auto face_edge_neighbors_apply(const tf::face_membership_like<Policy> &blink,
                                const Range &faces, Index face_id,
                                const Index &v0, const Index &v1,

@@ -13,12 +13,16 @@
 #pragma once
 #include "../../../core/buffer.hpp"
 #include "../../../core/config/verify.hpp"
+#include "./record_tet_written_row.hpp"
+#include "./reserve_tet_protection.hpp"
 #include "./state_tet_facet_protection.hpp"
 #include "./tet_cavity_links.hpp"
 #include "./tet_facet_is_protected.hpp"
+#include "./tet_orient3d_sites.hpp"
 #include "./tet_state.hpp"
 #include "./write_tet_topology.hpp"
 #include <cstddef>
+#include <cstdint>
 
 namespace tf::topology::cdt::dt3 {
 
@@ -36,10 +40,12 @@ auto write_tet_cavity(Owner &owner, typename Owner::index_type apex,
   if constexpr (tf::core::verification)
     tf::core::verify(links.n_facets == walls,
                      "the links state the cavity boundary");
-  // A star cell of a stock complex, with no protected lane and nothing
-  // recorded, standing on a finite facet is the facet's corners as it winds
-  // them with the new site last, and its walls stand in the facet's own edge
-  // order.
+  // A star cell standing on a finite facet is the facet's corners as it
+  // winds them with the new site last, and its walls stand in the facet's own
+  // edge order. A stock complex, with no protected lane and nothing recorded,
+  // writes only that; otherwise the row also states its protection — its base
+  // the boundary facet's, its walls none — and is recorded where the owner
+  // records, as the general write states them.
   const bool stock = owner._protected_slots.size() == 0 &&
                      !owner._record_site_cells && !owner._record_written;
   for (std::size_t i = 0; i < walls; ++i) {
@@ -48,7 +54,7 @@ auto write_tet_cavity(Owner &owner, typename Owner::index_type apex,
     const std::size_t slot = ticket % 4;
     const auto &facet = links.facets[i];
     const Index tet = rows[i];
-    if (stock && facet[0] != Owner::infinite && facet[1] != Owner::infinite &&
+    if (facet[0] != Owner::infinite && facet[1] != Owner::infinite &&
         facet[2] != Owner::infinite) {
       auto row = owner._corners[std::size_t(tet)];
       auto link = owner._neighbors[std::size_t(tet)];
@@ -64,6 +70,30 @@ auto write_tet_cavity(Owner &owner, typename Owner::index_type apex,
       link[3] = Index(side);
       owner._neighbors[side][slot] = tet;
       owner._states[std::size_t(tet)] = tet_state::live;
+      if (stock)
+        continue;
+      if constexpr (tf::core::verification)
+        tf::core::verify(
+            tet_orient3d_sites(owner, row[0], row[1], row[2], row[3]) > 0,
+            "a finite cell is positively oriented");
+      if (owner._protected_slots.size()) {
+        const bool held = tet_facet_is_protected(owner, Index(side), slot);
+        if (held && std::size_t(tet) >= owner._protected_slots.size())
+          reserve_tet_protection(owner);
+        if (std::size_t(tet) < owner._protected_slots.size()) {
+          owner._protected_slots[std::size_t(tet)] =
+              std::uint8_t(held ? 1u << 3 : 0u);
+          for (std::size_t wall = 0; wall < 3; ++wall)
+            owner._owners[4 * std::size_t(tet) + wall] = Owner::none;
+          owner._owners[4 * std::size_t(tet) + 3] =
+              held ? owner._owners[4 * side + slot] : Owner::none;
+        }
+      }
+      if (owner._record_site_cells)
+        for (std::size_t corner = 0; corner < 4; ++corner)
+          owner._site_cells.store(std::size_t(row[corner]), tet);
+      if (owner._record_written)
+        record_tet_written_row(owner, tet);
       continue;
     }
     const std::size_t base =

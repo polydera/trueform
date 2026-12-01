@@ -121,18 +121,9 @@ auto tet_shallow_point(
   return tet_site_lanes_of(owner).shallow(slot).pt;
 }
 
-/// Site `slot` as Simulation of Simplicity ranks it: its name and its
-/// position read shallow, in place.
-template <typename Index, typename Coord, typename Int>
-auto tet_shallow_site(
-    const tetrahedralization_owner<Index, Coord, Int> &owner,
-    typename tetrahedralization_owner<Index, Coord, Int>::index_type slot)
-    -> const tf::exact::vertex<Index, Coord> & {
-  return tet_site_lanes_of(owner).shallow(slot);
-}
-
-/// Every site as such a record, in slot order: the sites a complex
-/// publishes, every one standing on the frame.
+/// Every site as Simulation of Simplicity ranks it, its name and its
+/// position read shallow, in slot order: the sites a complex publishes,
+/// every one standing on the frame.
 template <typename Index, typename Coord, typename Int>
 auto tet_shallow_sites_of(
     const tetrahedralization_owner<Index, Coord, Int> &owner)

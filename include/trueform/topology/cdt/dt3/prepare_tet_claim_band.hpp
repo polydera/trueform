@@ -12,8 +12,9 @@
  */
 #pragma once
 #include "../../../core/config/verify.hpp"
-#include "./locate_claimed_tet.hpp"
+#include "./locate_owned_tet.hpp"
 #include "./release_tet_cells.hpp"
+#include "./tet_claim_ownership.hpp"
 #include "./tet_claim_scratch.hpp"
 #include "./tet_claim_word.hpp"
 #include "./tet_claim_workspace.hpp"
@@ -37,7 +38,9 @@ auto prepare_tet_claim_band(Owner &owner, tet_claim_workspace<Index> &work,
   auto &scratch = work.scratch[0].value;
   const auto locate_hint = [&](Index site, Index from) {
     scratch.held.clear();
-    const auto result = locate_claimed_tet(owner, work, 0, site, from, scratch);
+    const auto result = locate_owned_tet(
+        owner, tet_claim_ownership<Owner, Index>{owner, work, 0, scratch}, site,
+        from);
     release_tet_cells(work, 0, scratch.held, 0);
     return result;
   };

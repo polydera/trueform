@@ -12,10 +12,10 @@
  */
 #pragma once
 #include "../../../core/config/verify.hpp"
+#include "./admitted_tet_edge.hpp"
 #include "./charge_tet_lifted_change.hpp"
 #include "./flip_tet_edge.hpp"
 #include "./flip_tet_facet.hpp"
-#include "./admitted_tet_edge.hpp"
 #include "./flip_tet_quad.hpp"
 #include "./tet_edge_ref.hpp"
 #include "./tet_facet_is_protected.hpp"
@@ -111,9 +111,8 @@ auto undo_tet_facet_flip(
   const auto c = tet_edge_corners(owner, star);
   const auto facet = tet_facet(owner._corners[std::size_t(star.cell)], star.a);
   std::size_t edge = 0;
-  while (edge < 3 &&
-         !((facet[edge] == c[2] && facet[(edge + 1) % 3] == c[3]) ||
-           (facet[edge] == c[3] && facet[(edge + 1) % 3] == c[2])))
+  while (edge < 3 && !((facet[edge] == c[2] && facet[(edge + 1) % 3] == c[3]) ||
+                       (facet[edge] == c[3] && facet[(edge + 1) % 3] == c[2])))
     ++edge;
   if constexpr (tf::core::verification)
     tf::core::verify(edge < 3, "the facet holds the edge");
@@ -206,6 +205,12 @@ auto flip_tet_ring(Owner &owner,
   using Index = typename Owner::index_type;
   using entry_t = tet_ring_entry<Index>;
   using ref_t = tet_edge_ref<Index>;
+  // every ring the search enters counts against the removal's budget, and a
+  // removal past it refuses, the ring standing as it is
+  if (++scratch.search_steps > scratch.search_budget) {
+    scratch.search_capped += scratch.search_steps == scratch.search_budget + 1;
+    return n;
+  }
   auto &arena = scratch.arena;
   const auto entry = [&arena, begin](int i) -> entry_t & {
     return arena[begin + std::size_t(i)];
@@ -350,10 +355,19 @@ auto flip_tet_ring(Owner &owner,
           charge(back);
           auto walk = tet_edge_of(owner, back[0], pa, pb);
           const Index around = walk.cell;
+          // a ring holds no more cells than the complex has rows: one that
+          // does not close within them stands on no complex, and is refused
+          const std::size_t bound = owner._corners.size();
+          std::size_t steps = 0;
           while (tet_edge_corners(owner, walk)[2] != pc) {
             walk = tet_edge_next(owner, walk);
             if (walk.cell == around)
               break;
+            if (++steps > bound) {
+              if constexpr (tf::core::verification)
+                tf::core::verify(false, "a ring closes within the rows");
+              return n;
+            }
           }
           if constexpr (tf::core::verification)
             tf::core::verify(tet_edge_corners(owner, walk)[2] == pc,
@@ -470,11 +484,19 @@ auto flip_tet_ring(Owner &owner,
           continue;
         int n1 = 0, j = 0;
         auto spin = flipedge;
+        // a ring holds no more cells than the complex has rows: one that does
+        // not close within them stands on no complex, and is refused
+        const std::size_t bound = owner._corners.size();
         do {
           ++n1;
           j += tet_ring_count(owner, scratch, spin.cell);
           spin = tet_edge_next(owner, spin);
-        } while (spin.cell != flipedge.cell);
+        } while (spin.cell != flipedge.cell && std::size_t(n1) <= bound);
+        if (std::size_t(n1) > bound) {
+          if constexpr (tf::core::verification)
+            tf::core::verify(false, "a ring closes within the rows");
+          continue;
+        }
         if constexpr (tf::core::verification)
           tf::core::verify(n1 >= 3, "a ring has at least three cells");
         if (j > 2)
@@ -567,10 +589,12 @@ auto flip_tet_ring(Owner &owner,
               tf::core::verify(nn == n1,
                                "an undone ring flip restores the ring");
           } else {
-            unflip_tet_ring(owner, scratch, span, n1, nn, pivot, fc, is_segment);
+            unflip_tet_ring(owner, scratch, span, n1, nn, pivot, fc,
+                            is_segment);
           }
           for (int k = 0; k < nn; ++k) {
-            auto &c = tet_ring_count(owner, scratch, arena[span + std::size_t(k)].cell);
+            auto &c = tet_ring_count(owner, scratch,
+                                     arena[span + std::size_t(k)].cell);
             if constexpr (tf::core::verification)
               tf::core::verify(c > 0,
                                "a cell leaves the ring only once per entry");
@@ -742,9 +766,12 @@ auto unflip_tet_ring(Owner &owner,
             flip_tet_facet(owner, h0.cell, tet_edge_oppo(h0), scratch.round);
         charge(rows);
         tet_ring_fresh(owner, scratch, rows);
-        put(0, tet_edge_of(owner, tet_row_holding(owner, rows, pp, pq), pa, pb));
-        put(1, tet_edge_of(owner, tet_row_holding(owner, rows, pq, pr), pa, pb));
-        put(2, tet_edge_of(owner, tet_row_holding(owner, rows, pr, pp), pa, pb));
+        put(0,
+            tet_edge_of(owner, tet_row_holding(owner, rows, pp, pq), pa, pb));
+        put(1,
+            tet_edge_of(owner, tet_row_holding(owner, rows, pq, pr), pa, pb));
+        put(2,
+            tet_edge_of(owner, tet_row_holding(owner, rows, pr, pp), pa, pb));
         if (fc.collect)
           for (int k = 0; k < (ab_pivot == 0 ? 2 : 1); ++k)
             scratch.collected.pop_back();
@@ -808,7 +835,8 @@ auto unflip_tet_ring(Owner &owner,
         if constexpr (tf::core::verification)
           tf::core::verify(row_e != Owner::none && row_d != Owner::none,
                            "the undone flip leaves both cells about the star");
-        put((t - 1 + (i + 1)) % (i + 1), tet_edge_of(owner, row_e, sc[0], sc[1]));
+        put((t - 1 + (i + 1)) % (i + 1),
+            tet_edge_of(owner, row_e, sc[0], sc[1]));
         put(t, tet_edge_of(owner, row_d, sc[0], sc[1]));
       } else
         unflip_tet_ring(owner, scratch, span, n1, 2, pivot, fc, is_segment);

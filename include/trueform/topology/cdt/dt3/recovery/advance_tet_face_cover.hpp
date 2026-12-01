@@ -38,7 +38,8 @@ namespace tf::topology::cdt::dt3 {
 /// site; `none` thrice where it divided none — stands no more, its halves
 /// about the site standing for it on its side. Those pieces and halves are
 /// the seeds; the
-/// cover spreads from them alone (@ref spread_tet_face_cover), `tickets`
+/// cover spreads from them alone, walled by the face's `rim` as the read
+/// from it is (@ref spread_tet_face_cover), `tickets`
 /// receiving the facets it gained, and `frontier` becomes the pieces kept
 /// with those the spread left, sorted. `touched`, `seeds` and `hashed` are
 /// scratch.
@@ -46,7 +47,9 @@ namespace tf::topology::cdt::dt3 {
 template <typename Owner, typename Sites, typename Index>
 auto advance_tet_face_cover(const Owner &owner, const Sites &sites,
                             const std::array<Index, 3> &plane,
-                            const std::pair<int, int> &axes, std::size_t mark,
+                            const std::pair<int, int> &axes,
+                            const tf::buffer<tet_rim_piece<Index>> &rim,
+                            std::size_t mark,
                             const std::array<Index, 3> &divided,
                             tf::buffer<std::array<Index, 2>> &touched,
                             tf::buffer<tet_rim_piece<Index>> &seeds,
@@ -103,8 +106,8 @@ auto advance_tet_face_cover(const Owner &owner, const Sites &sites,
   if (halved)
     std::sort(seeds.begin(), seeds.end(), tet_rim_piece_precedes<Index>);
   frontier.erase_till_end(frontier.begin() + std::ptrdiff_t(kept));
-  spread_tet_face_cover(owner, sites, plane, axes, seeds, tickets, frontier,
-                        scratch);
+  spread_tet_face_cover(owner, sites, plane, axes, seeds, rim, tickets,
+                        frontier, scratch);
   const auto grown = frontier.begin() + std::ptrdiff_t(kept);
   std::sort(grown, frontier.end(), tet_rim_piece_precedes<Index>);
   seeds.allocate(frontier.size());

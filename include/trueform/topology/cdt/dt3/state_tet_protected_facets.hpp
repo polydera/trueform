@@ -21,8 +21,7 @@
 namespace tf::topology::cdt::dt3 {
 
 /// State every protected facet of `owner` in `facets`, corner slots
-/// ascending and sorted, once each: the bits of the live cells and the
-/// unheld.
+/// ascending and sorted, once each: the bits of the live cells.
 template <typename Owner, typename Facets>
 auto state_tet_protected_facets(const Owner &owner, Facets &facets) -> void {
   using Index = typename Owner::index_type;
@@ -38,8 +37,6 @@ auto state_tet_protected_facets(const Owner &owner, Facets &facets) -> void {
         facets.push_back(std::array<Index, 3>{key[0], key[1], key[2]});
       }
   }
-  for (const auto &record : owner._protected_unheld)
-    facets.push_back(record.key);
   std::sort(facets.begin(), facets.end());
   facets.erase(std::unique(facets.begin(), facets.end()), facets.end());
 }

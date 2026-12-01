@@ -11,10 +11,11 @@
  * Author: Žiga Sajovic
  */
 #pragma once
-#include "../admitted_tet_edge.hpp"
 #include "../../../../core/algorithm/parallel_fill.hpp"
 #include "../../../../core/config/verify.hpp"
 #include "../../../../core/views/drop.hpp"
+#include "../../../../core/views/sequence_range.hpp"
+#include "../admitted_tet_edge.hpp"
 #include "../find_tet_edge.hpp"
 #include "../flip_tet_edge.hpp"
 #include "../flip_tet_facet.hpp"
@@ -24,7 +25,6 @@
 #include "../remove_tet_edge_by_flips.hpp"
 #include "../tet_edge_ref.hpp"
 #include "../tet_edge_slot.hpp"
-#include "../../../../core/views/sequence_range.hpp"
 #include "../tet_facet_is_protected.hpp"
 #include "../tet_facets.hpp"
 #include "../tet_flip_constraints.hpp"
@@ -33,6 +33,7 @@
 #include "../tet_lifted_change.hpp"
 #include "../tet_orient3d_sites.hpp"
 #include "../tet_state.hpp"
+#include "./sweep_tet_facet_edges.hpp"
 #include "./tet_kept_rows.hpp"
 #include "./tet_piece_segment.hpp"
 #include "./tet_segment_recovery.hpp"
@@ -61,6 +62,10 @@ namespace tf::topology::cdt::dt3 {
 /// joins the queue. An edge whose ring stands as at its last failed removal is
 /// not tried again. Serial, in the rows' writing order, so the complex is the
 /// same at any worker count. Returns the recorded edges no flip removed.
+/// Where the recovery asks (`sweeps_facets`), the protected facets of the
+/// rows a facet's writer named (`facet_rows`) are swept first
+/// (@ref sweep_tet_facet_edges), so the subfaces the Lawson pass stands on
+/// are Delaunay in their facets.
 ///
 /// THE SWEEP RUNS ITS REGIONS FIRST where the phase asked for them: one task
 /// is one recorded row, its facets pushed on the task's own stack and
@@ -82,14 +87,19 @@ namespace tf::topology::cdt::dt3 {
 /// bounded by their own counted passes instead
 /// (@ref tet_execution_tuning::recovery_walk_passes,
 /// @ref tet_execution_tuning::recovery_face_passes).
-template <typename Owner, typename Index, typename Coord>
+template <typename Owner, typename Index, typename Coord,
+          typename Kept = tet_kept_rows<Index>>
 auto restore_tet_delaunay(Owner &owner,
                           tet_segment_recovery<Index, Coord> &recovery,
-                          tet_kept_rows<Index> kept) -> std::size_t {
+                          const Kept &kept) -> std::size_t {
   using Int = typename Owner::int_type;
   using ref_t = tet_edge_ref<Index>;
   if (owner._delaunay)
     return 0;
+  if (recovery.sweeps_facets) {
+    sweep_tet_facet_edges(owner, recovery.facet_rows, recovery);
+    recovery.facet_rows.clear();
+  }
   auto &scratch = recovery.flips;
   auto &tickets = scratch.tickets;
   auto &stuck = scratch.stuck;
@@ -97,16 +107,35 @@ auto restore_tet_delaunay(Owner &owner,
   tickets.clear();
   stuck.clear();
   queue.clear();
-  const auto push_into = [](tet_flip_scratch<Index> &own, Index row) {
+  const auto push_tickets = [](auto &out, Index row) {
+    for (std::size_t slot = 0; slot < 4; ++slot)
+      out.push_back(Index(4 * std::size_t(row) + slot));
+  };
+  const auto push_into = [&push_tickets](tet_flip_scratch<Index> &own,
+                                         Index row) {
     if (row < 0)
       return;
-    for (std::size_t slot = 0; slot < 4; ++slot)
-      own.tickets.push_back(Index(4 * std::size_t(row) + slot));
+    push_tickets(own.tickets, row);
   };
-  for (const auto &record : owner._written)
-    if (owner._states[std::size_t(record.row)] == tet_state::live &&
-        kept(record.row))
-      push_into(scratch, record.row);
+  // A ROW IS ONE SEED: the record holds one entry per row per mark, so a row
+  // written across marks stands in it once per mark, and its ticket names
+  // the entry that answers for it (@ref record_tet_written_row). The record
+  // is as long as the rows the pass before it wrote, so it is read in its own
+  // order, in parallel, by the two readers that seed on it.
+  const auto seeds = [&owner, &kept](std::size_t at) {
+    const auto &tickets = owner._written_at;
+    const Index row = owner._written[at].row;
+    return std::size_t(row) < tickets.size() &&
+           std::size_t(tickets[std::size_t(row)]) == at &&
+           owner._states[std::size_t(row)] == tet_state::live && kept(row);
+  };
+  tf::sequenced_generate(
+      tf::make_sequence_range(owner._written.size()), tickets,
+      [&owner, &seeds, &push_tickets](std::size_t at, auto &out) {
+        if (seeds(at))
+          push_tickets(out, owner._written[at].row);
+      },
+      tf::checked);
   const auto read = [&owner](Index c) {
     const auto row = owner._corners[std::size_t(c)];
     return std::array<Index, 4>{row[0], row[1], row[2], row[3]};
@@ -186,10 +215,14 @@ auto restore_tet_delaunay(Owner &owner,
         const auto hc = tet_edge_corners(owner, h);
         if (is_segment(hc[0], hc[1]))
           continue;
+        // the pass flips a ring of three or of four and nothing else, so it
+        // counts no further: a longer ring is one it leaves standing, and one
+        // that does not close is one it must not spin
         int n = 0;
         auto spin = h;
         do {
-          ++n;
+          if (++n > 4)
+            break;
           spin = tet_edge_next(owner, spin);
         } while (spin.cell != h.cell);
         const auto r1 = tet_edge_next(owner, h);
@@ -211,8 +244,7 @@ auto restore_tet_delaunay(Owner &owner,
                 !admit_tet_flip_closure(owner, own.round, r2.cell))
               continue;
             for (auto row :
-                 flip_tet_edge(owner, h.cell, tet_edge_oppo(h), e,
-                               own.round))
+                 flip_tet_edge(owner, h.cell, tet_edge_oppo(h), e, own.round))
               push_into(own, row);
             if (own.round.stopped)
               continue;
@@ -229,8 +261,10 @@ auto restore_tet_delaunay(Owner &owner,
                              "a flat ring of four stands about the facet");
           bool ok = pc != Owner::infinite && x1 != Owner::infinite &&
                     x2 != Owner::infinite;
-          ok = ok && below(hc[1], pc, pd, pe) > 0 && below(pc, hc[0], pd, pe) > 0;
-          ok = ok && below(pd, pe, x1, hc[0]) < 0 && below(pe, pd, x1, hc[1]) < 0;
+          ok = ok && below(hc[1], pc, pd, pe) > 0 &&
+               below(pc, hc[0], pd, pe) > 0;
+          ok = ok && below(pd, pe, x1, hc[0]) < 0 &&
+               below(pe, pd, x1, hc[1]) < 0;
           ok = ok && !ring_barred(std::array<ref_t, 3>{r1, r2, r3});
           if (ok) {
             if (!admit_tet_flip_closure(owner, own.round, h.cell) ||
@@ -238,8 +272,7 @@ auto restore_tet_delaunay(Owner &owner,
                 !admit_tet_flip_closure(owner, own.round, r2.cell) ||
                 !admit_tet_flip_closure(owner, own.round, r3.cell))
               continue;
-            for (auto row :
-                 flip_tet_quad(owner, {h, r1, r2, r3}, 0, own.round))
+            for (auto row : flip_tet_quad(owner, {h, r1, r2, r3}, 0, own.round))
               push_into(own, row);
             if (own.round.stopped)
               continue;
@@ -260,14 +293,18 @@ auto restore_tet_delaunay(Owner &owner,
     }
   };
   if (recovery.n_regions >= 2 && recovery.site_patches.size()) {
-    auto &seeds = recovery.region_seeds;
-    seeds.clear();
-    for (const auto &record : owner._written)
-      if (owner._states[std::size_t(record.row)] == tet_state::live &&
-          kept(record.row))
-        seeds.push_back(record.row);
-    const auto seed_patch = [&owner, &seeds, &recovery](std::size_t at) -> Index {
-      const Index site = owner._corners[std::size_t(seeds[at])][0];
+    auto &region_rows = recovery.region_seeds;
+    region_rows.clear();
+    tf::sequenced_generate(
+        tf::make_sequence_range(owner._written.size()), region_rows,
+        [&owner, &seeds](std::size_t at, auto &out) {
+          if (seeds(at))
+            out.push_back(owner._written[at].row);
+        },
+        tf::checked);
+    const auto seed_patch = [&owner, &region_rows,
+                             &recovery](std::size_t at) -> Index {
+      const Index site = owner._corners[std::size_t(region_rows[at])][0];
       return site >= 0 && std::size_t(site) < recovery.site_patches.size()
                  ? recovery.site_patches[std::size_t(site)]
                  : Index(-1);
@@ -277,20 +314,19 @@ auto restore_tet_delaunay(Owner &owner,
       own.stuck.clear();
       for (std::size_t slot = 0; slot < 4; ++slot)
         own.tickets.push_back(
-            Index(4 * std::size_t(seeds[std::size_t(at)]) + slot));
+            Index(4 * std::size_t(region_rows[std::size_t(at)]) + slot));
       sweep(own);
       if (!own.round.stopped)
         for (const auto &s : own.stuck)
           own.round.stuck.push_back(s);
       return !own.round.stopped;
     };
-    if (run_tet_region_round(owner,
-                             tet_standing_partition{recovery.n_regions},
-                             recovery.site_patches, seeds.size(),
-                             tet_region_pool_rows,
-                             seed_patch, scratch, recovery.round_work,
-                             seed_task, recovery.region_left, scratch)) {
-      recovery.region_tasks += seeds.size();
+    if (run_tet_region_round(owner, tet_standing_partition{recovery.n_regions},
+                             recovery.site_patches, region_rows.size(),
+                             tet_region_pool_rows, seed_patch, scratch,
+                             recovery.round_work, seed_task,
+                             recovery.region_left, scratch)) {
+      recovery.region_tasks += region_rows.size();
       recovery.region_deferred += recovery.region_left.size();
       for (const auto &state : recovery.round_work.states)
         for (const auto &s : state.stuck)
@@ -299,7 +335,7 @@ auto restore_tet_delaunay(Owner &owner,
       for (auto at : recovery.region_left)
         for (std::size_t slot = 0; slot < 4; ++slot)
           tickets.push_back(
-              Index(4 * std::size_t(seeds[std::size_t(at)]) + slot));
+              Index(4 * std::size_t(region_rows[std::size_t(at)]) + slot));
     }
   }
   sweep(scratch);
@@ -317,42 +353,50 @@ auto restore_tet_delaunay(Owner &owner,
   scratch.auto_level = 1;
   std::swap(queue, stuck);
   stuck.clear();
+  // a row's tried bits are this restoration's only where its stamp is, so
+  // the lane is grown over new rows and never cleared
   auto &tried = recovery.tried;
-  const auto grow = [&tried](std::size_t rows) {
-    const std::size_t known = tried.size();
+  auto &stamps = recovery.tried_stamps;
+  const std::uint32_t stamp = ++recovery.tried_stamp;
+  const auto grow = [&tried, &stamps](std::size_t rows) {
+    const std::size_t known = stamps.size();
     if (rows <= known)
       return;
     tried.reallocate(rows);
-    tf::parallel_fill(tf::drop(tried, known), std::uint8_t(0));
+    stamps.reallocate(rows);
+    tf::parallel_fill(tf::drop(stamps, known), std::uint32_t(0));
   };
-  if constexpr (tf::core::verification)
-    tf::core::verify(tried.size() == 0,
-                     "a restoration starts on no tried edge");
-  tried.reserve(2 * owner._corners.size());
+  const auto tried_of = [&tried, &stamps, stamp](Index row) {
+    return stamps[std::size_t(row)] == stamp ? tried[std::size_t(row)]
+                                             : std::uint8_t(0);
+  };
   grow(owner._corners.size());
   std::size_t swept = mark_tet_written_rows(owner);
-  const auto settle = [&owner, &tried, &grow, &swept]() {
+  const auto settle = [&owner, &stamps, &grow, &swept]() {
     grow(owner._corners.size());
     for (; swept < owner._written.size(); ++swept)
-      tried[std::size_t(owner._written[swept].row)] = 0;
+      stamps[std::size_t(owner._written[swept].row)] = 0;
     mark_tet_written_rows(owner);
   };
   const auto bit = [](const ref_t &e) {
     return std::uint8_t(1u << tet_edge_slot(e));
   };
-  const auto repeats = [&owner, &tried, &bit, &scratch](const ref_t &edge) {
+  const auto repeats = [&owner, &tried_of, &bit, &scratch](const ref_t &edge) {
     auto spin = edge;
     do {
-      if (!(tried[std::size_t(spin.cell)] & bit(spin)))
+      if (!(tried_of(spin.cell) & bit(spin)))
         return false;
       spin = admitted_tet_edge_next(owner, scratch.round, spin);
     } while (spin.cell != edge.cell && !scratch.round.stopped);
     return !scratch.round.stopped;
   };
-  const auto mark = [&owner, &tried, &bit, &scratch](const ref_t &edge) {
+  const auto mark = [&owner, &tried, &stamps, &tried_of, &bit, &scratch,
+                     stamp](const ref_t &edge) {
     auto spin = edge;
     do {
-      tried[std::size_t(spin.cell)] |= bit(spin);
+      tried[std::size_t(spin.cell)] =
+          std::uint8_t(tried_of(spin.cell) | bit(spin));
+      stamps[std::size_t(spin.cell)] = stamp;
       spin = admitted_tet_edge_next(owner, scratch.round, spin);
     } while (spin.cell != edge.cell && !scratch.round.stopped);
   };
@@ -395,8 +439,7 @@ auto restore_tet_delaunay(Owner &owner,
           const auto c = tet_edge_corners(owner, edge);
           tf::core::verify(owner._states[std::size_t(edge.cell)] ==
                                    tet_state::live &&
-                               c[0] == rec.corners[0] &&
-                               c[1] == rec.corners[1],
+                               c[0] == rec.corners[0] && c[1] == rec.corners[1],
                            "a failed removal hands back its record's edge");
         }
         settle();
@@ -417,7 +460,6 @@ auto restore_tet_delaunay(Owner &owner,
     rings();
   }
   scratch.star_limit = -1;
-  tried.clear();
   return left;
 }
 

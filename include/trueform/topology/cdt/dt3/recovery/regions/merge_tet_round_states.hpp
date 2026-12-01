@@ -12,8 +12,8 @@
  */
 #pragma once
 #include "../../../../../core/buffer.hpp"
+#include "../../merge_tet_shared_owners.hpp"
 #include "../../record_tet_written_row.hpp"
-#include "../../share_tet_facet.hpp"
 #include "../../tet_round_state.hpp"
 #include "../../tet_row_pool.hpp"
 #include <cstddef>
@@ -23,8 +23,8 @@ namespace tf::topology::cdt::dt3 {
 /// What the regions wrote of the complex's own tables, merged IN REGION
 /// ORDER after the round's barrier, which makes the merge the one producer
 /// of each of them: the written record (whose dedupe is its own), the killed
-/// edges, the facets the holds shared — inserted into the sorted table in
-/// region order, which is the one place it is moved — the held count, the
+/// edges, the facets the holds shared — merged into the sorted table at once
+/// in region order (@ref merge_tet_shared_owners) — the held count, the
 /// flip counts, and the dead rows — the pool rows a region took
 /// left the dead behind them, so each region's take is subtracted and what
 /// it did not take stays dead for the reclaim. O(written + killed +
@@ -41,7 +41,7 @@ auto merge_tet_round_states(Owner &owner, const tf::buffer<tet_row_pool> &pools,
       for (const auto &edge : state.killed)
         owner._killed.push_back(edge);
     for (const auto &row : state.shared)
-      share_tet_facet(owner, row.key, row.face, row.layers);
+      owner._shared_pending.push_back(row);
     owner._n_held += state.held;
     owner._stats.flips += state.flips;
     owner._stats.edge_flips += state.edge_flips;
@@ -49,6 +49,7 @@ auto merge_tet_round_states(Owner &owner, const tf::buffer<tet_row_pool> &pools,
     owner._n_dead += state.dead;
     owner._n_dead -= state.rows.next - pools[p].next;
   }
+  merge_tet_shared_owners(owner);
 }
 
 } // namespace tf::topology::cdt::dt3

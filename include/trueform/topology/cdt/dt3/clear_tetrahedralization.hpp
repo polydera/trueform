@@ -51,7 +51,8 @@ template <typename Owner> auto clear_tetrahedralization(Owner &owner) -> void {
   owner._owners.clear();
   owner._owner_scratch.clear();
   owner._shared.clear();
-  owner._protected_unheld.clear();
+  owner._shared_pending.clear();
+  owner._shared_leaving.clear();
   owner._n_held = 0;
   owner._withdrawn.clear();
   owner._cavity.clear();

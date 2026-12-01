@@ -11,6 +11,7 @@
  * Author: Žiga Sajovic
  */
 #pragma once
+#include <cstddef>
 
 namespace tf::topology::cdt::dt3 {
 
@@ -39,6 +40,19 @@ template <typename Index>
 auto tet_rim_piece_precedes(const tet_rim_piece<Index> &a,
                             const tet_rim_piece<Index> &b) -> bool {
   return a < b || (!(b < a) && a.side < b.side);
+}
+
+/// Whether the sorted `rim` encloses no area: every piece it runs one way it
+/// runs the other way as well, so each side is a slit and the face a line.
+template <typename Rim> auto tet_rim_cancels(const Rim &rim) -> bool {
+  const std::size_t n = rim.size();
+  if (n % 2)
+    return false;
+  for (std::size_t i = 0; i < n; i += 2)
+    if (rim[i].lo != rim[i + 1].lo || rim[i].hi != rim[i + 1].hi ||
+        rim[i].side != -rim[i + 1].side)
+      return false;
+  return true;
 }
 
 } // namespace tf::topology::cdt::dt3

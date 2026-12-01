@@ -11,52 +11,32 @@
  * Author: Žiga Sajovic
  */
 #pragma once
-#include "./tet_round_state.hpp"
 #include "./tet_facet_owner.hpp"
-#include <algorithm>
+#include "./tet_round_state.hpp"
 #include <array>
-#include <cstddef>
 
 namespace tf::topology::cdt::dt3 {
 
-/// Add `face` to the stack of the shared facet `key` with the `layers` of it
-/// the facet covers, once: the row joins the table in its sorted place, and
-/// a row the face holds already takes the layers stated now. WHILE A ROUND
-/// RUNS THE ROW IS THE REGION'S OWN (@ref tet_round_state), merged into the
-/// table in region order at the barrier — the table is sorted and one
-/// insertion moves it, so no two regions may hold it at once.
+/// State `face` into the stack of the shared facet `key` with the `layers` of
+/// it the facet covers: the row waits for the merge that ends the pass
+/// (@ref merge_tet_shared_owners), where a row the face holds already takes
+/// the layers stated last. WHILE A ROUND RUNS THE ROW IS THE REGION'S OWN
+/// (@ref tet_round_state), handed to the merge at the barrier in region
+/// order.
 template <typename Owner, typename Index>
 auto share_tet_facet(Owner &owner,
                      const std::array<typename Owner::index_type, 3> &key,
                      typename Owner::index_type face,
                      typename Owner::index_type layers,
                      tet_round_state<Index> &round) -> void {
-  if (round.open()) {
-    for (auto &pending : round.shared)
-      if (pending.key == key && pending.face == face) {
-        pending.layers = layers;
-        return;
-      }
-    round.shared.push_back(
-        tet_facet_owner<typename Owner::index_type>{key, face, layers});
-    return;
-  }
-  auto &shared = owner._shared;
   const tet_facet_owner<typename Owner::index_type> row{key, face, layers};
-  const auto at = std::lower_bound(
-      shared.begin(), shared.end(), row, [](const auto &x, const auto &y) {
-        return x.key < y.key || (x.key == y.key && x.face < y.face);
-      });
-  if (at != shared.end() && at->key == key && at->face == face) {
-    at->layers = layers;
-    return;
-  }
-  const auto offset = std::ptrdiff_t(at - shared.begin());
-  shared.push_back(row);
-  std::rotate(shared.begin() + offset, shared.end() - 1, shared.end());
+  if (round.open())
+    round.shared.push_back(row);
+  else
+    owner._shared_pending.push_back(row);
 }
 
-/// The same outside a round, where the table is the one task's.
+/// The same outside a round, where the statement is the one task's.
 template <typename Owner>
 auto share_tet_facet(Owner &owner,
                      const std::array<typename Owner::index_type, 3> &key,
